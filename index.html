@@ -1,19 +1,26 @@
 import pandas as pd
-import re, unicodedata
+import re
+import unicodedata
 
 xls = pd.ExcelFile("Tournée Idee Al 1612.xlsx")
+print("Sheets:", xls.sheet_names)
 df = pd.read_excel(xls, "Feuil1")
 
 def strip_accents(text):
-    return "".join(c for c in unicodedata.normalize("NFD", str(text)) if unicodedata.category(c) != "Mn")
+    return "".join(
+        c for c in unicodedata.normalize("NFD", str(text))
+        if unicodedata.category(c) != "Mn"
+    )
 
 def clean_address_field(raw_addr):
-    if pd.isna(raw_addr): return ""
+    if pd.isna(raw_addr):
+        return ""
     s = str(raw_addr).strip()
     if "[" in s and "]" in s:
         parts = re.findall(r"'([^']+)'|\"([^\"]+)\"", s)
         flat = [p[0] or p[1] for p in parts if (p[0] or p[1])]
-        if flat: s = ", ".join(dict.fromkeys(flat))
+        if flat:
+            s = ", ".join(dict.fromkeys(flat))
     chunks = [c.strip() for c in s.split(",") if c.strip()]
     return ", ".join(dict.fromkeys(chunks))
 
@@ -25,7 +32,8 @@ def normalize_city(city, postal):
     c = re.sub(r"\bSTE\b", "SAINTE", c)
     c = re.sub(r"[-']", " ", c)
     c = re.sub(r"\s+", " ", c).strip()
-    if cp == "00095" and "FEY" in c: cp = "57420"
+    if cp == "00095" and "FEY" in c:
+        cp = "57420"
     return c, cp
 
 def build_canonical_key(addr_clean, city_norm, cp):
@@ -44,7 +52,8 @@ def build_canonical_key(addr_clean, city_norm, cp):
     return f"{cp}|{city_norm}|{a}"
 
 def is_before_12h(commit_val):
-    if pd.isna(commit_val): return False
+    if pd.isna(commit_val):
+        return False
     try:
         return int(str(commit_val).strip().split(":")[0]) < 13
     except Exception:
@@ -86,4 +95,4 @@ stops = df.groupby("Stop_Key", as_index=False).agg(
     Est_Pro=("Est_Pro", "max"),
     Nb_Colis=("Pcs", "sum")
 )
-print("Verified:", len(df), len(stops), int(df["Pcs"].sum()), int(stops["P1_12h"].sum()), int(stops["Est_Pro"].sum()))
+print(f"Lignes: {len(df)} | Arrêts fusionnés: {len(stops)} | Colis: {int(df['Pcs'].sum())} | P1 <12h: {int(stops['P1_12h'].sum())} | Pros: {int(stops['Est_Pro'].sum())}")

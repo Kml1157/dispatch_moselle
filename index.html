@@ -1,98 +1,2252 @@
-import pandas as pd
-import re
-import unicodedata
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DispatchPro — Optimisation de Tournées Colis (12 Tournées)</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    
+    <!-- Leaflet CSS & JS (Cartographie OpenStreetMap) -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+    
+    <!-- SheetJS (Lecture & Export Excel .xlsx / .xls / .csv) -->
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
+    
+    <!-- jsPDF & jsPDF-AutoTable (Export PDF des feuilles de route) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+    
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
 
-xls = pd.ExcelFile("Tournée Idee Al 1612.xlsx")
-print("Sheets:", xls.sheet_names)
-df = pd.read_excel(xls, "Feuil1")
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                    colors: {
+                        brand: {
+                            50: '#eff6ff',
+                            100: '#dbeafe',
+                            500: '#3b82f6',
+                            600: '#2563eb',
+                            700: '#1d4ed8',
+                            900: '#1e3a8a',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
 
-def strip_accents(text):
-    return "".join(
-        c for c in unicodedata.normalize("NFD", str(text))
-        if unicodedata.category(c) != "Mn"
-    )
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #f8fafc; color: #0f172a; }
+        /* Custom scrollbar */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        /* Leaflet container fix */
+        #map { z-index: 1; }
+        .leaflet-popup-content-wrapper { border-radius: 12px; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.15); }
+        .custom-div-icon { background: transparent; border: none; }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col">
 
-def clean_address_field(raw_addr):
-    if pd.isna(raw_addr):
-        return ""
-    s = str(raw_addr).strip()
-    if "[" in s and "]" in s:
-        parts = re.findall(r"'([^']+)'|\"([^\"]+)\"", s)
-        flat = [p[0] or p[1] for p in parts if (p[0] or p[1])]
-        if flat:
-            s = ", ".join(dict.fromkeys(flat))
-    chunks = [c.strip() for c in s.split(",") if c.strip()]
-    return ", ".join(dict.fromkeys(chunks))
+    <!-- ==================== BARRE DE NAVIGATION SUPÉRIEURE ==================== -->
+    <header class="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30 shadow-md">
+        <div class="max-w-[1600px] mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+                <div class="bg-blue-600 p-2 rounded-xl shadow-inner flex items-center justify-center">
+                    <i data-lucide="truck" class="w-6 h-6 text-white"></i>
+                </div>
+                <div>
+                    <div class="flex items-center gap-2">
+                        <h1 class="text-lg font-bold tracking-tight">DispatchPro <span class="text-blue-400">VRP</span></h1>
+                        <span class="text-[11px] font-semibold uppercase tracking-wider bg-blue-500/20 text-blue-300 border border-blue-500/30 px-2 py-0.5 rounded-full">12 Tournées</span>
+                    </div>
+                    <p class="text-xs text-slate-400">Priorité 1: &lt;12h00 • Priorité 2: Pros 8h-12h/14h-18h • Priorité 3: Km min.</p>
+                </div>
+            </div>
 
-def normalize_city(city, postal):
-    cp = str(postal).strip().zfill(5)
-    c = strip_accents(str(city)).upper().strip()
-    c = re.sub(r"\bCEDEX\b.*", "", c).strip()
-    c = re.sub(r"\bST\b", "SAINT", c)
-    c = re.sub(r"\bSTE\b", "SAINTE", c)
-    c = re.sub(r"[-']", " ", c)
-    c = re.sub(r"\s+", " ", c).strip()
-    if cp == "00095" and "FEY" in c:
-        cp = "57420"
-    return c, cp
+            <!-- Indicateurs KPI globaux en temps réel -->
+            <div class="flex flex-wrap items-center gap-2 sm:gap-4 text-xs">
+                <div class="bg-slate-800/90 border border-slate-700 px-3 py-1.5 rounded-lg flex items-center gap-2">
+                    <i data-lucide="package" class="w-4 h-4 text-blue-400"></i>
+                    <div>
+                        <span class="text-slate-400 block text-[10px] uppercase">Arrêts / Colis</span>
+                        <span id="kpiTotalStops" class="font-bold text-sm">0 / 0</span>
+                    </div>
+                </div>
+                <div class="bg-slate-800/90 border border-slate-700 px-3 py-1.5 rounded-lg flex items-center gap-2">
+                    <i data-lucide="clock" class="w-4 h-4 text-rose-400"></i>
+                    <div>
+                        <span class="text-slate-400 block text-[10px] uppercase">Impératifs &lt;12h</span>
+                        <span id="kpiUrgentCount" class="font-bold text-sm text-rose-400">0</span>
+                    </div>
+                </div>
+                <div class="bg-slate-800/90 border border-slate-700 px-3 py-1.5 rounded-lg flex items-center gap-2">
+                    <i data-lucide="briefcase" class="w-4 h-4 text-sky-400"></i>
+                    <div>
+                        <span class="text-slate-400 block text-[10px] uppercase">Pros / Part.</span>
+                        <span id="kpiProPartCount" class="font-bold text-sm">0 / 0</span>
+                    </div>
+                </div>
+                <div class="bg-slate-800/90 border border-slate-700 px-3 py-1.5 rounded-lg flex items-center gap-2">
+                    <i data-lucide="alert-triangle" class="w-4 h-4 text-amber-400"></i>
+                    <div>
+                        <span class="text-slate-400 block text-[10px] uppercase">Anomalies Géo</span>
+                        <span id="kpiGeoIssues" class="font-bold text-sm text-amber-400">0</span>
+                    </div>
+                </div>
+                <div class="bg-slate-800/90 border border-slate-700 px-3 py-1.5 rounded-lg flex items-center gap-2">
+                    <i data-lucide="route" class="w-4 h-4 text-emerald-400"></i>
+                    <div>
+                        <span class="text-slate-400 block text-[10px] uppercase">Distance Totale</span>
+                        <span id="kpiTotalKm" class="font-bold text-sm text-emerald-400">0 km</span>
+                    </div>
+                </div>
+            </div>
 
-def build_canonical_key(addr_clean, city_norm, cp):
-    a = strip_accents(addr_clean).upper()
-    a = re.sub(r"\b(BP|CS|BATIMENT|BAT|ETAGE|APPARTEMENT|APT|CHEZ|SERVICE)\b[^,]*", "", a)
-    a = re.sub(r"[^A-Z0-9\s]", " ", a)
-    replacements = {
-        r"\bR\b": "RUE", r"\bAV\b": "AVENUE", r"\bBD\b": "BOULEVARD",
-        r"\bPL\b": "PLACE", r"\bIMP\b": "IMPASSE", r"\bRTE\b": "ROUTE",
-        r"\bALL\b": "ALLEE", r"\bCH\b": "CHEMIN", r"\bST\b": "SAINT",
-        r"\bGEN\b": "GENERAL", r"\bMAL\b": "MARECHAL"
-    }
-    for pat, rep in replacements.items():
-        a = re.sub(pat, rep, a)
-    a = re.sub(r"\s+", " ", a).strip()
-    return f"{cp}|{city_norm}|{a}"
+            <!-- Actions principales -->
+            <div class="flex items-center gap-2">
+                <button onclick="runOptimization()" id="btnOptimizeHeader" class="bg-emerald-600 hover:bg-emerald-500 active:scale-95 transition text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-sm flex items-center gap-2 cursor-pointer">
+                    <i data-lucide="zap" class="w-4 h-4"></i>
+                    <span>Optimiser (12 tournées)</span>
+                </button>
+                <button onclick="exportAllRoutesPDF()" id="btnExportAllPdf" class="bg-blue-600 hover:bg-blue-500 active:scale-95 transition text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-sm flex items-center gap-2 cursor-pointer">
+                    <i data-lucide="file-down" class="w-4 h-4"></i>
+                    <span class="hidden sm:inline">Feuilles PDF (12)</span>
+                    <span class="sm:hidden">PDF</span>
+                </button>
+            </div>
+        </div>
+    </header>
 
-def is_before_12h(commit_val):
-    if pd.isna(commit_val):
-        return False
-    try:
-        return int(str(commit_val).strip().split(":")[0]) < 13
-    except Exception:
-        return False
+    <!-- ==================== BARRE DE PARAMÈTRES & NAVIGATION PAR ONGLETS ==================== -->
+    <div class="bg-white border-b border-slate-200 shadow-xs">
+        <div class="max-w-[1600px] mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <!-- Onglets principaux -->
+            <nav class="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl" role="tablist">
+                <button onclick="switchTab('import')" id="tab-import" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition flex items-center gap-2 bg-white text-blue-700 shadow-xs cursor-pointer">
+                    <i data-lucide="upload-cloud" class="w-4 h-4"></i>
+                    <span>1. Import, Géo & Adresses</span>
+                    <span id="badgeTabIssues" class="hidden bg-amber-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full">0</span>
+                </button>
+                <button onclick="switchTab('map')" id="tab-map" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition flex items-center gap-2 text-slate-600 hover:text-slate-900 cursor-pointer">
+                    <i data-lucide="map" class="w-4 h-4"></i>
+                    <span>2. Carte & Dispatch Tournées</span>
+                </button>
+                <button onclick="switchTab('summary')" id="tab-summary" class="tab-btn px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition flex items-center gap-2 text-slate-600 hover:text-slate-900 cursor-pointer">
+                    <i data-lucide="layout-grid" class="w-4 h-4"></i>
+                    <span>3. Aperçu Villes & Feuilles PDF</span>
+                </button>
+            </nav>
 
-PRO_KEYWORDS = [
-    r"\bSAS\b", r"\bSASU\b", r"\bSARL\b", r"\bEURL\b", r"\bSA\b", r"\bSCI\b",
-    r"\bSNC\b", r"\bSELARL\b", r"\bSELAS\b", r"\bSCP\b", r"\bEARL\b", r"\bGAEC\b",
-    r"\bPHARMACIE\b", r"\bPHIE\b", r"\bDR\.?\b", r"\bDOCTEUR\b", r"\bCABINET\b",
-    r"\bDENTAL\b", r"\bMEDICAL\b", r"\bHOPITAL\b", r"\bHÔPITAL\b", r"\bCLINIQUE\b",
-    r"\bLABORATOIRE\b", r"\bLABO\b", r"\bOPTIC\b", r"\bKINE\b",
-    r"\bGARAGE\b", r"\bAUTO\b", r"\bTRUCKS\b", r"\bTRANSPORTS?\b", r"\bLOGISTIQUE\b",
-    r"\bMETALLERIE\b", r"\bMENUISERIE\b", r"\bBATIMENT\b", r"\bBTP\b", r"\bTP\b",
-    r"\bINDUSTRIE\b", r"\bTECHNOPOLE\b", r"\bZONE INDUSTRIELLE\b", r"\bZI\b", r"\bZA\b",
-    r"\bZAC\b", r"\bPARC D.?ACTIVIT", r"\bCENTRE COMMERCIAL\b", r"\bSUPERMARCHE\b",
-    r"\bMAGASIN\b", r"\bBOUTIQUE\b", r"\bCOIFFURE\b", r"\bRESTAURANT\b", r"\bHOTEL\b",
-    r"\bBANQUE\b", r"\bASSURANCE\b", r"\bMATMUT\b", r"\bMAIRIE\b", r"\bECOLE\b",
-    r"\bÉCOLE\b", r"\bCOLLEGE\b", r"\bLYCEE\b", r"\bFRANCE\b", r"\bEUROPE\b",
-    r"\bSERVICES?\b", r"\bDISTRIBUTION\b", r"\bREPARATION\b", r"\bATELIER\b"
-]
-PRO_REGEX = re.compile("|".join(PRO_KEYWORDS), re.IGNORECASE)
+            <!-- Paramètres rapides de tournée -->
+            <div class="flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
+                <div class="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-lg">
+                    <label for="cfgRoutesCount" class="text-slate-500 font-medium">Tournées:</label>
+                    <input type="number" id="cfgRoutesCount" value="12" min="1" max="30" class="w-12 font-bold text-slate-800 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-center">
+                </div>
+                <div class="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-lg">
+                    <label for="cfgStartTime" class="text-slate-500 font-medium">Départ:</label>
+                    <input type="time" id="cfgStartTime" value="08:30" class="font-bold text-slate-800 bg-white border border-slate-300 rounded px-1.5 py-0.5">
+                </div>
+                <div class="flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-lg">
+                    <label for="cfgDepotAddress" class="text-slate-500 font-medium">Dépôt:</label>
+                    <input type="text" id="cfgDepotAddress" value="Farébersviller 57450" placeholder="Ville ou adresse dépôt" class="w-36 sm:w-44 font-semibold text-slate-800 bg-white border border-slate-300 rounded px-2 py-0.5">
+                    <button onclick="geocodeDepot(true)" title="Localiser le dépôt" class="text-blue-600 hover:text-blue-800 p-0.5 cursor-pointer">
+                        <i data-lucide="crosshair" class="w-3.5 h-3.5"></i>
+                    </button>
+                </div>
+                <div class="hidden xl:flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-lg">
+                    <label for="cfgStopDuration" class="text-slate-500 font-medium">Arrêt (min):</label>
+                    <input type="number" id="cfgStopDuration" value="4" min="1" max="20" class="w-11 font-bold text-slate-800 bg-white border border-slate-300 rounded px-1.5 py-0.5 text-center">
+                </div>
+            </div>
+        </div>
+    </div>
 
-df["Address_Clean"] = df["Address"].apply(clean_address_field)
-norm_res = df.apply(lambda r: normalize_city(r["City"], r["Postal"]), axis=1)
-df["City_Norm"] = [x[0] for x in norm_res]
-df["Postal_Norm"] = [x[1] for x in norm_res]
-df["Stop_Key"] = df.apply(lambda r: build_canonical_key(r["Address_Clean"], r["City_Norm"], r["Postal_Norm"]), axis=1)
-df["P1_12h"] = df["Close/Commit"].apply(is_before_12h)
-df["Est_Pro"] = df.apply(
-    lambda r: bool(
-        PRO_REGEX.search(str(r["Customer Name"] or ""))
-        or PRO_REGEX.search(str(r["Address_Clean"] or ""))
-        or str(r["Close/Commit"]).startswith("12:00")
-    ) if not str(r["Close/Commit"]).startswith("20:00") else False,
-    axis=1
-)
-stops = df.groupby("Stop_Key", as_index=False).agg(
-    P1_12h=("P1_12h", "max"),
-    Est_Pro=("Est_Pro", "max"),
-    Nb_Colis=("Pcs", "sum")
-)
-print(f"Lignes: {len(df)} | Arrêts fusionnés: {len(stops)} | Colis: {int(df['Pcs'].sum())} | P1 <12h: {int(stops['P1_12h'].sum())} | Pros: {int(stops['Est_Pro'].sum())}")
+    <!-- ==================== CONTENU PRINCIPAL ==================== -->
+    <main class="flex-1 max-w-[1600px] w-full mx-auto p-4">
+
+        <!-- =================================================================== -->
+        <!-- ONGLET 1 : IMPORT EXCEL, GÉOCODAGE & GESTION DES ADRESSES           -->
+        <!-- =================================================================== -->
+        <section id="view-import" class="space-y-4">
+            
+            <!-- Zone d'import & Barre d'outils -->
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <!-- Dropzone Excel -->
+                <div id="dropZone" class="lg:col-span-2 bg-white border-2 border-dashed border-blue-300 hover:border-blue-500 rounded-2xl p-5 transition flex flex-col sm:flex-row items-center justify-between gap-4 cursor-pointer relative group">
+                    <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" class="hidden">
+                    <div class="flex items-center gap-4">
+                        <div class="bg-blue-50 group-hover:bg-blue-100 text-blue-600 p-3.5 rounded-2xl transition">
+                            <i data-lucide="file-spreadsheet" class="w-8 h-8"></i>
+                        </div>
+                        <div>
+                            <h2 class="text-base font-bold text-slate-800">Importer votre fichier Excel de tournées (.xlsx, .xls, .csv)</h2>
+                            <p class="text-xs text-slate-500 mt-0.5">
+                                Colonnes reconnues : <code class="bg-slate-100 px-1 rounded">Customer Name</code>, <code class="bg-slate-100 px-1 rounded">Address</code>, <code class="bg-slate-100 px-1 rounded">City</code>, <code class="bg-slate-100 px-1 rounded">Postal</code>, <code class="bg-slate-100 px-1 rounded">Close/Commit</code>, <code class="bg-slate-100 px-1 rounded">Opt</code>, <code class="bg-slate-100 px-1 rounded">Pcs</code>.
+                            </p>
+                            <p class="text-[11px] font-medium text-amber-700 bg-amber-50 border border-amber-200 inline-block px-2 py-0.5 rounded mt-1.5">
+                                <i data-lucide="shield-check" class="w-3 h-3 inline mr-1"></i>La dernière colonne (Code tournée actuel) est automatiquement ignorée.
+                            </p>
+                        </div>
+                    </div>
+                    <div class="flex flex-col sm:flex-row items-center gap-2 shrink-0">
+                        <button type="button" onclick="document.getElementById('fileInput').click(); event.stopPropagation();" class="bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xs transition cursor-pointer">
+                            Choisir un fichier
+                        </button>
+                        <button type="button" onclick="loadDemoData(); event.stopPropagation();" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold px-3.5 py-2.5 rounded-xl transition cursor-pointer">
+                            Jeu d'essai (60 pts)
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Panneau Contrôle Géocodage & Règles -->
+                <div class="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col justify-between shadow-2xs">
+                    <div>
+                        <div class="flex items-center justify-between mb-2">
+                            <h3 class="text-sm font-bold text-slate-800 flex items-center gap-1.5">
+                                <i data-lucide="map-pin" class="w-4 h-4 text-blue-600"></i>
+                                Statut Géocodage (API Adresse)
+                            </h3>
+                            <span id="geoProgressText" class="text-xs font-bold text-blue-600">0 / 0</span>
+                        </div>
+                        <div class="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden mb-2">
+                            <div id="geoProgressBar" class="bg-blue-600 h-full transition-all duration-300" style="width: 0%"></div>
+                        </div>
+                        <p id="geoStatusMessage" class="text-xs text-slate-500">En attente d'importation de données...</p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t border-slate-100">
+                        <button onclick="geocodeAllPending(false)" id="btnGeocodePending" class="bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1.5 cursor-pointer">
+                            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                            <span>Géocoder manquants / modifiés</span>
+                        </button>
+                        <button onclick="openAddAddressModal()" class="bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1.5 cursor-pointer">
+                            <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                            <span>Ajouter arrêt</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Filtres et Actions groupées sur la liste des adresses -->
+            <div class="bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden">
+                <div class="p-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
+                    <!-- Filtres rapides -->
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <button onclick="setAddressFilter('ALL')" id="filter-ALL" class="addr-filter-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-white cursor-pointer">
+                            Tous (<span id="count-ALL">0</span>)
+                        </button>
+                        <button onclick="setAddressFilter('ISSUES')" id="filter-ISSUES" class="addr-filter-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-amber-700 hover:bg-amber-50 cursor-pointer">
+                            ⚠️ Mal géocodés / Alertes (<span id="count-ISSUES">0</span>)
+                        </button>
+                        <button onclick="setAddressFilter('URGENT')" id="filter-URGENT" class="addr-filter-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-rose-700 hover:bg-rose-50 cursor-pointer">
+                            ⏰ Impératif &lt; 12h00 (<span id="count-URGENT">0</span>)
+                        </button>
+                        <button onclick="setAddressFilter('PRO')" id="filter-PRO" class="addr-filter-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-sky-700 hover:bg-sky-50 cursor-pointer">
+                            🏢 Professionnels (<span id="count-PRO">0</span>)
+                        </button>
+                        <button onclick="setAddressFilter('PART')" id="filter-PART" class="addr-filter-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-emerald-700 hover:bg-emerald-50 cursor-pointer">
+                            🏠 Particuliers (<span id="count-PART">0</span>)
+                        </button>
+                    </div>
+
+                    <!-- Recherche & Suppression groupée -->
+                    <div class="flex flex-wrap items-center gap-2">
+                        <div class="relative">
+                            <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5"></i>
+                            <input type="text" id="addressSearchInput" oninput="renderAddressesTable()" placeholder="Rechercher client, ville, adresse..." class="pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500 w-52">
+                        </div>
+                        <button onclick="deleteAllGeoErrors()" id="btnDeleteGeoErrors" class="hidden bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer">
+                            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                            <span>Supprimer les non-géocodés</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Tableau des arrêts -->
+                <div class="overflow-x-auto max-h-[600px]">
+                    <table class="w-full text-left border-collapse text-xs">
+                        <thead class="bg-slate-100 text-slate-600 uppercase text-[11px] font-bold sticky top-0 z-10 border-b border-slate-200">
+                            <tr>
+                                <th class="py-2.5 px-3 w-10">#</th>
+                                <th class="py-2.5 px-3">Statut Géo</th>
+                                <th class="py-2.5 px-3">Type (Clic = Basculer)</th>
+                                <th class="py-2.5 px-3">Priorité / Limite</th>
+                                <th class="py-2.5 px-3">Client / Destinataire</th>
+                                <th class="py-2.5 px-3">Adresse, CP & Ville (Éditable)</th>
+                                <th class="py-2.5 px-3 text-center">Colis</th>
+                                <th class="py-2.5 px-3 text-center">Tournée</th>
+                                <th class="py-2.5 px-3 text-right">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="addressesTableBody" class="divide-y divide-slate-100">
+                            <tr>
+                                <td colspan="9" class="py-12 text-center text-slate-400">
+                                    Importez un fichier Excel ou cliquez sur <strong>"Jeu d'essai (60 pts)"</strong> pour commencer.
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- =================================================================== -->
+        <!-- ONGLET 2 : CARTOGRAPHIE INTERACTIVE & DISPATCH DES 12 TOURNÉES      -->
+        <!-- =================================================================== -->
+        <section id="view-map" class="hidden space-y-4">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 h-[calc(100vh-175px)] min-h-[620px]">
+                
+                <!-- Colonne gauche : Sélecteur des 12 tournées + Détail chronologique -->
+                <div class="lg:col-span-5 xl:col-span-4 bg-white border border-slate-200 rounded-2xl flex flex-col overflow-hidden shadow-2xs">
+                    <div class="p-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <label for="mapRouteSelect" class="text-xs font-bold text-slate-700">Afficher :</label>
+                            <select id="mapRouteSelect" onchange="selectMapRoute(this.value)" class="text-xs font-bold bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:border-blue-500">
+                                <option value="ALL">Toutes les tournées (1 à 12)</option>
+                            </select>
+                        </div>
+                        <button onclick="runOptimization()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer">
+                            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                            <span>Recalculer</span>
+                        </button>
+                    </div>
+
+                    <!-- Résumé de la tournée sélectionnée -->
+                    <div id="selectedRouteBanner" class="p-3 bg-blue-50/70 border-b border-blue-100 text-xs">
+                        <p class="font-semibold text-blue-900">Vue globale des 12 tournées</p>
+                        <p class="text-blue-700 text-[11px] mt-0.5">Sélectionnez une tournée dans la liste ou cliquez sur un marqueur pour modifier son affectation.</p>
+                    </div>
+
+                    <!-- Liste chronologique des arrêts de la tournée sélectionnée -->
+                    <div id="routeTimelineList" class="flex-1 overflow-y-auto divide-y divide-slate-100 p-2 space-y-1.5">
+                        <!-- Injecté dynamiquement -->
+                    </div>
+                </div>
+
+                <!-- Colonne droite : Carte Leaflet -->
+                <div class="lg:col-span-7 xl:col-span-8 bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xs relative flex flex-col">
+                    <div id="map" class="w-full h-full flex-1"></div>
+                    
+                    <!-- Légende flottante sur la carte -->
+                    <div class="bg-white/95 backdrop-blur-xs border-t border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 z-10">
+                        <div class="flex flex-wrap items-center gap-3">
+                            <span class="flex items-center gap-1 font-semibold"><span class="w-3 h-3 rounded-full bg-slate-900 inline-block border-2 border-white shadow"></span> Dépôt (08h30)</span>
+                            <span class="flex items-center gap-1 font-semibold text-rose-700"><span class="w-3 h-3 rotate-45 bg-rose-600 inline-block"></span> Impératif &lt; 12h00</span>
+                            <span class="flex items-center gap-1 font-semibold text-sky-700"><span class="w-3 h-3 rounded-xs bg-sky-600 inline-block"></span> Professionnel (8h-12h / 14h-18h)</span>
+                            <span class="flex items-center gap-1 font-semibold text-emerald-700"><span class="w-3 h-3 rounded-full bg-emerald-600 inline-block"></span> Particulier</span>
+                        </div>
+                        <span class="text-slate-400 italic">Cliquez sur un point pour éditer/réaffecter</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- =================================================================== -->
+        <!-- ONGLET 3 : APERÇU DES VILLES PAR TOURNÉE & EXPORT PDF               -->
+        <!-- =================================================================== -->
+        <section id="view-summary" class="hidden space-y-4">
+            <!-- Barre d'actions export -->
+            <div class="bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 shadow-2xs">
+                <div>
+                    <h2 class="text-base font-bold text-slate-800">Synthèse des 12 Tournées & Aperçu des Villes Desservies</h2>
+                    <p class="text-xs text-slate-500">Vérifiez la cohérence géographique par commune, le respect des impératifs &lt; 12h00 et imprimez les feuilles de route chauffeurs.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button onclick="exportRoutesExcel()" class="bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold px-3.5 py-2 rounded-xl flex items-center gap-2 transition cursor-pointer">
+                        <i data-lucide="file-spreadsheet" class="w-4 h-4"></i>
+                        <span>Exporter Excel (.xlsx)</span>
+                    </button>
+                    <button onclick="exportAllRoutesPDF()" class="bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-4 py-2 rounded-xl shadow-xs flex items-center gap-2 transition cursor-pointer">
+                        <i data-lucide="printer" class="w-4 h-4"></i>
+                        <span>Exporter toutes les Feuilles de Tournées (PDF)</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Grille des 12 cartes de tournées -->
+            <div id="routesCardsGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                <!-- Généré dynamiquement -->
+            </div>
+        </section>
+
+    </main>
+
+    <!-- ==================== MODALE D'ÉDITION / CORRECTION D'ADRESSE ==================== -->
+    <div id="editModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 hidden items-center justify-center p-4">
+        <div class="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div class="px-5 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                <h3 id="editModalTitle" class="text-base font-bold text-slate-800 flex items-center gap-2">
+                    <i data-lucide="edit-3" class="w-4 h-4 text-blue-600"></i>
+                    <span>Modifier & Re-géocoder l'adresse</span>
+                </h3>
+                <button onclick="closeEditModal()" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+            
+            <form id="editAddressForm" onsubmit="saveAddressEdit(event)" class="p-5 space-y-3.5 text-xs">
+                <input type="hidden" id="editStopId">
+                
+                <div>
+                    <label class="block font-semibold text-slate-700 mb-1">Nom du client / Destinataire</label>
+                    <input type="text" id="editCustomerName" required class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-blue-500">
+                </div>
+
+                <div>
+                    <label class="block font-semibold text-slate-700 mb-1">Adresse postale (Numéro et rue)</label>
+                    <input type="text" id="editAddress" required placeholder="Ex: 14 Rue Nationale" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-blue-500">
+                </div>
+
+                <div class="grid grid-cols-3 gap-3">
+                    <div>
+                        <label class="block font-semibold text-slate-700 mb-1">Code Postal</label>
+                        <input type="text" id="editPostal" required placeholder="57450" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-blue-500">
+                    </div>
+                    <div class="col-span-2">
+                        <label class="block font-semibold text-slate-700 mb-1">Ville / Commune</label>
+                        <input type="text" id="editCity" required placeholder="Farébersviller" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-blue-500">
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-3 gap-3 pt-1">
+                    <div>
+                        <label class="block font-semibold text-slate-700 mb-1">Type de client</label>
+                        <select id="editIsPro" class="w-full border border-slate-300 rounded-xl px-2.5 py-2 text-sm bg-white">
+                            <option value="true">🏢 Professionnel</option>
+                            <option value="false">🏠 Particulier</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block font-semibold text-slate-700 mb-1">Heure limite</label>
+                        <input type="time" id="editCommitTime" value="18:00" class="w-full border border-slate-300 rounded-xl px-2.5 py-2 text-sm">
+                    </div>
+                    <div>
+                        <label class="block font-semibold text-slate-700 mb-1">Nb Colis (Pcs)</label>
+                        <input type="number" id="editPcs" value="1" min="1" max="500" class="w-full border border-slate-300 rounded-xl px-2.5 py-2 text-sm">
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-3 pt-1">
+                    <div>
+                        <label class="block font-semibold text-slate-700 mb-1">Affectation Tournée</label>
+                        <select id="editRouteId" class="w-full border border-slate-300 rounded-xl px-2.5 py-2 text-sm bg-white">
+                            <option value="">Automatique (Optimiseur)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block font-semibold text-slate-700 mb-1">Options (Opt)</label>
+                        <input type="text" id="editOpt" placeholder="RES, DSIGN..." class="w-full border border-slate-300 rounded-xl px-2.5 py-2 text-sm">
+                    </div>
+                </div>
+
+                <div id="editGeoDebugBox" class="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-[11px] text-slate-600">
+                    <!-- Infos géocodage actuel -->
+                </div>
+
+                <div class="pt-3 border-t border-slate-200 flex items-center justify-between gap-2">
+                    <button type="button" id="btnDeleteInModal" onclick="deleteCurrentModalStop()" class="bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold px-3.5 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer">
+                        <i data-lucide="trash-2" class="w-4 h-4"></i>
+                        <span>Supprimer l'arrêt</span>
+                    </button>
+                    <div class="flex items-center gap-2">
+                        <button type="button" onclick="closeEditModal()" class="bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold px-4 py-2 rounded-xl cursor-pointer">
+                            Annuler
+                        </button>
+                        <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white font-semibold px-4 py-2 rounded-xl flex items-center gap-1.5 shadow-xs cursor-pointer">
+                            <i data-lucide="check" class="w-4 h-4"></i>
+                            <span>Enregistrer & Géocoder</span>
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- ==================== CONTENEUR DE NOTIFICATIONS TOAST ==================== -->
+    <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none"></div>
+
+    <!-- ==================== LOGIQUE APPLICATIVE JAVASCRIPT ==================== -->
+    <script>
+        // =========================================================================
+        // 1. ÉTAT GLOBAL & CONSTANTES DE L'APPLICATION
+        // =========================================================================
+        const ROUTE_COLORS = [
+            '#2563eb', // 1: Bleu royal
+            '#dc2626', // 2: Rouge vif
+            '#059669', // 3: Émeraude
+            '#d97706', // 4: Ambre foncé
+            '#7c3aed', // 5: Violet
+            '#0891b2', // 6: Cyan foncé
+            '#db2777', // 7: Rose magenta
+            '#4f46e5', // 8: Indigo
+            '#65a30d', // 9: Vert lime foncé
+            '#ea580c', // 10: Orange brûlé
+            '#0d9488', // 11: Teal
+            '#9333ea', // 12: Pourpre
+            '#1d4ed8', '#b91c1c', '#047857', '#b45309', '#6d28d9', '#0e7490'
+        ];
+
+        const PRO_KEYWORDS = [
+            'PHARMACIE', 'PHIE', 'SARL', 'SAS', 'EURL', 'SCI', 'SNC', 'SA ', ' SASU',
+            'DR ', 'DR.', 'DOCTEUR', 'CABINET', 'MEDICAL', 'CLINIQUE', 'HOPITAL', 'LABO', 'LABORATOIRE',
+            'GARAGE', 'AUTO', 'CARROSSERIE', 'CONTROLE TECHNIQUE', 'MAIRIE', 'COMMUNE', 'PREFECTURE',
+            'ECOLE', 'COLLEGE', 'LYCEE', 'CRECHE', 'BANQUE', 'CREDIT', 'CAISSE', 'ASSURANCE',
+            'SUPERMARCHE', 'INTERMARCHE', 'LECLERC', 'CARREFOUR', 'AUCHAN', 'LIDL', 'ALDI', 'MATCH',
+            'VEOLIA', 'SUEZ', 'ENEDIS', 'GRDF', 'ORANGE', 'BOULANGERIE', 'PATISSERIE', 'BOUCHERIE',
+            'HOTEL', 'RESTAURANT', 'BRASSERIE', 'PIZZERIA', 'COIFFURE', 'ESTHETIQUE', 'OPTIC',
+            'CENTRE COMMERCIAL', 'TECHNOPOLE', 'ZONE INDUSTRIELLE', 'ENTREPRISE', 'ETS ', 'ETABLISSEMENTS',
+            'SOCIETE', 'ATELIER', 'USINE', 'TRANSPORTS', 'LOGISTIQUE', 'NOTAIRE', 'AVOCAT', 'COMPTABLE',
+            'KINE', 'DENTISTE', 'INFIRMIER', 'VETERINAIRE', 'MAGASIN', 'BOUTIQUE', 'TABAC', 'PRESSE'
+        ];
+
+        let state = {
+            stops: [],              // Liste de tous les arrêts importés
+            routes: [],             // Résultat des 12 tournées optimisées
+            depot: {
+                address: 'Farébersviller 57450',
+                lat: 49.1158,
+                lng: 6.8631,
+                label: 'Dépôt Farébersviller (57450)'
+            },
+            currentFilter: 'ALL',
+            selectedMapRoute: 'ALL',
+            isGeocoding: false,
+            geoCache: JSON.parse(localStorage.getItem('dispatchpro_geocache_v1') || '{}')
+        };
+
+        let map = null;
+        let mapLayersGroup = null;
+
+        // =========================================================================
+        // 2. INITIALISATION DE LA PAGE & DE LA CARTE LEAFLET
+        // =========================================================================
+        window.addEventListener('DOMContentLoaded', () => {
+            lucide.createIcons();
+            initDropZone();
+            initLeafletMap();
+            populateRouteSelectors();
+            geocodeDepot(false);
+        });
+
+        function initLeafletMap() {
+            map = L.map('map').setView([49.1158, 6.8631], 11);
+            L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+                attribution: '&copy; OpenStreetMap &copy; CARTO',
+                subdomains: 'abcd',
+                maxZoom: 19
+            }).addTo(map);
+            mapLayersGroup = L.layerGroup().addTo(map);
+        }
+
+        function populateRouteSelectors() {
+            const count = parseInt(document.getElementById('cfgRoutesCount').value) || 12;
+            const mapSel = document.getElementById('mapRouteSelect');
+            const editSel = document.getElementById('editRouteId');
+            
+            mapSel.innerHTML = `<option value="ALL">Toutes les tournées (1 à ${count})</option>`;
+            editSel.innerHTML = `<option value="">Automatique (Optimiseur)</option>`;
+            
+            for (let i = 1; i <= count; i++) {
+                mapSel.innerHTML += `<option value="${i}">Tournée ${i}</option>`;
+                editSel.innerHTML += `<option value="${i}">Tournée ${i}</option>`;
+            }
+        }
+
+        // =========================================================================
+        // 3. GESTION DES NOTIFICATIONS TOAST & ONGLETS
+        // =========================================================================
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toastContainer');
+            const toast = document.createElement('div');
+            const colors = {
+                success: 'bg-emerald-900 text-white border-emerald-700',
+                error: 'bg-rose-900 text-white border-rose-700',
+                warning: 'bg-amber-900 text-white border-amber-700',
+                info: 'bg-slate-900 text-white border-slate-700'
+            };
+            toast.className = `${colors[type] || colors.info} border px-4 py-3 rounded-xl shadow-lg text-xs font-medium flex items-center gap-2.5 pointer-events-auto transition-all duration-300`;
+            toast.innerHTML = `<span>${message}</span>`;
+            container.appendChild(toast);
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                setTimeout(() => toast.remove(), 300);
+            }, 4000);
+        }
+
+        function switchTab(tabName) {
+            ['import', 'map', 'summary'].forEach(t => {
+                document.getElementById(`view-${t}`).classList.add('hidden');
+                const btn = document.getElementById(`tab-${t}`);
+                btn.classList.remove('bg-white', 'text-blue-700', 'shadow-xs');
+                btn.classList.add('text-slate-600');
+            });
+
+            document.getElementById(`view-${tabName}`).classList.remove('hidden');
+            const activeBtn = document.getElementById(`tab-${tabName}`);
+            activeBtn.classList.add('bg-white', 'text-blue-700', 'shadow-xs');
+            activeBtn.classList.remove('text-slate-600');
+
+            if (tabName === 'map' && map) {
+                setTimeout(() => {
+                    map.invalidateSize();
+                    renderMapAndTimeline();
+                }, 100);
+            } else if (tabName === 'summary') {
+                renderSummaryCards();
+            }
+        }
+
+        // =========================================================================
+        // 4. IMPORT EXCEL (.XLSX / .XLS / .CSV) EN IGNORANT LA DERNIÈRE COLONNE
+        // =========================================================================
+        function initDropZone() {
+            const dropZone = document.getElementById('dropZone');
+            const fileInput = document.getElementById('fileInput');
+
+            dropZone.addEventListener('click', () => fileInput.click());
+            dropZone.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                dropZone.classList.add('border-blue-600', 'bg-blue-50/50');
+            });
+            dropZone.addEventListener('dragleave', () => {
+                dropZone.classList.remove('border-blue-600', 'bg-blue-50/50');
+            });
+            dropZone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                dropZone.classList.remove('border-blue-600', 'bg-blue-50/50');
+                if (e.dataTransfer.files.length) {
+                    handleExcelFile(e.dataTransfer.files[0]);
+                }
+            });
+            fileInput.addEventListener('change', (e) => {
+                if (e.target.files.length) {
+                    handleExcelFile(e.target.files[0]);
+                    e.target.value = '';
+                }
+            });
+        }
+
+        function handleExcelFile(file) {
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                try {
+                    const data = new Uint8Array(e.target.result);
+                    const workbook = XLSX.read(data, { type: 'array', cellDates: true });
+                    const firstSheetName = workbook.SheetNames[0];
+                    const worksheet = workbook.Sheets[firstSheetName];
+                    
+                    // Lecture sous forme de tableau 2D pour ignorer strictement la DERNIÈRE COLONNE
+                    const rawRows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
+                    if (!rawRows || rawRows.length < 2) {
+                        showToast("Le fichier semble vide ou illisible.", "error");
+                        return;
+                    }
+
+                    // Trouver la ligne d'en-tête (celle qui contient Address ou Customer Name ou City)
+                    let headerRowIdx = 0;
+                    for (let i = 0; i < Math.min(10, rawRows.length); i++) {
+                        const rowStr = rawRows[i].map(c => String(c).toLowerCase()).join('|');
+                        if (rowStr.includes('address') || rowStr.includes('adresse') || rowStr.includes('customer') || rowStr.includes('city')) {
+                            headerRowIdx = i;
+                            break;
+                        }
+                    }
+
+                    const fullHeaders = rawRows[headerRowIdx].map(h => String(h || '').trim());
+                    // RÈGLE CRITIQUE : On supprime systématiquement la dernière colonne (index fullHeaders.length - 1)
+                    // ainsi que toute colonne explicitement nommée "Code"
+                    const validColIndices = [];
+                    fullHeaders.forEach((h, idx) => {
+                        const isLastCol = (idx === fullHeaders.length - 1);
+                        const isCodeCol = (h.toLowerCase() === 'code' || h.toLowerCase() === 'code tournée');
+                        if (!isLastCol && !isCodeCol) {
+                            validColIndices.push(idx);
+                        }
+                    });
+
+                    // Mapping flexible des indices de colonnes
+                    const findCol = (keywords) => {
+                        for (const idx of validColIndices) {
+                            const h = fullHeaders[idx].toLowerCase();
+                            if (keywords.some(k => h.includes(k))) return idx;
+                        }
+                        return -1;
+                    };
+
+                    const idxName = findCol(['customer', 'name', 'client', 'nom', 'destinataire']);
+                    const idxAddr = findCol(['address', 'adresse', 'rue']);
+                    const idxCity = findCol(['city', 'ville', 'commune']);
+                    const idxPostal = findCol(['postal', 'cp', 'zip', 'code postal']);
+                    const idxCommit = findCol(['close', 'commit', 'heure', 'limite', 'time']);
+                    const idxOpt = findCol(['opt', 'option', 'service']);
+                    const idxPcs = findCol(['pcs', 'colis', 'qty', 'quantit']);
+                    const idxSeq = findCol(['seq', '#']);
+
+                    const importedStops = [];
+                    for (let r = headerRowIdx + 1; r < rawRows.length; r++) {
+                        const row = rawRows[r];
+                        if (!row || row.length === 0) continue;
+
+                        const customerName = idxName >= 0 ? String(row[idxName] || '').trim() : `Client #${r}`;
+                        const address = idxAddr >= 0 ? String(row[idxAddr] || '').trim() : '';
+                        const city = idxCity >= 0 ? String(row[idxCity] || '').trim() : '';
+                        let postal = idxPostal >= 0 ? String(row[idxPostal] || '').trim() : '';
+                        
+                        // Nettoyage code postal (ex: 57450.0 -> 57450)
+                        postal = postal.replace(/\.0$/, '').padStart(5, '0');
+                        if (postal === '00000') postal = '';
+
+                        if (!address && !city) continue; // Ligne vide
+
+                        const commitTime = parseExcelTime(idxCommit >= 0 ? row[idxCommit] : '18:00');
+                        const opt = idxOpt >= 0 ? String(row[idxOpt] || '').trim().toUpperCase() : '';
+                        const pcs = idxPcs >= 0 ? (parseInt(row[idxPcs]) || 1) : 1;
+                        const origSeq = idxSeq >= 0 ? (parseInt(row[idxSeq]) || r) : r;
+
+                        const isUrgent12 = isBeforeNoon(commitTime);
+                        const isPro = detectIsPro(customerName, opt, commitTime);
+
+                        importedStops.push({
+                            id: 'stop_' + Date.now() + '_' + r,
+                            origSeq,
+                            customerName: customerName || 'Destinataire',
+                            address,
+                            postal,
+                            city: city.toUpperCase(),
+                            commitTime,
+                            isUrgent12,
+                            isPro,
+                            opt,
+                            pcs,
+                            lat: null,
+                            lng: null,
+                            geoStatus: 'PENDING', // PENDING, OK, WARNING, ERROR
+                            geoScore: 0,
+                            geoType: '',
+                            geoLabel: '',
+                            geoIssueReason: '',
+                            routeId: null,
+                            manualRouteId: null,
+                            etaMinutes: null,
+                            legKm: 0
+                        });
+                    }
+
+                    if (importedStops.length === 0) {
+                        showToast("Aucune adresse valide détectée dans le fichier.", "error");
+                        return;
+                    }
+
+                    state.stops = importedStops;
+                    state.routes = [];
+                    updateAllUI();
+                    showToast(`${importedStops.length} adresses importées (dernière colonne ignorée). Lancement du géocodage...`, "success");
+                    geocodeAllPending(true);
+
+                } catch (err) {
+                    console.error(err);
+                    showToast("Erreur lors de la lecture du fichier Excel : " + err.message, "error");
+                }
+            };
+            reader.readAsArrayBuffer(file);
+        }
+
+        // Convertit les formats d'heure Excel (0.5 -> "12:00", Date -> "12:00", "12:00:00" -> "12:00")
+        function parseExcelTime(val) {
+            if (val === null || val === undefined || val === '') return '18:00';
+            if (val instanceof Date && !isNaN(val)) {
+                const h = String(val.getHours()).padStart(2, '0');
+                const m = String(val.getMinutes()).padStart(2, '0');
+                return `${h}:${m}`;
+            }
+            if (typeof val === 'number') {
+                // Fraction de journée Excel (ex: 0.5 = 12:00, 0.75 = 18:00)
+                const totalMins = Math.round(val * 24 * 60);
+                const h = Math.floor(totalMins / 60) % 24;
+                const m = totalMins % 60;
+                return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+            }
+            const str = String(val).trim();
+            const match = str.match(/(\d{1,2})[:hH](\d{2})/);
+            if (match) {
+                return `${match[1].padStart(2, '0')}:${match[2]}`;
+            }
+            return '18:00';
+        }
+
+        function timeToMinutes(timeStr) {
+            if (!timeStr) return 18 * 60;
+            const [h, m] = timeStr.split(':').map(Number);
+            return (h || 0) * 60 + (m || 0);
+        }
+
+        function minutesToTime(totalMins) {
+            const h = Math.floor(totalMins / 60) % 24;
+            const m = Math.round(totalMins % 60);
+            return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+        }
+
+        function isBeforeNoon(commitTime) {
+            const mins = timeToMinutes(commitTime);
+            return mins > 0 && mins <= 12 * 60 + 15; // Jusqu'à 12h15 considéré impératif midi
+        }
+
+        // Détection intelligente Pro vs Particulier
+        function detectIsPro(customerName, opt, commitTime) {
+            const nameUpper = (customerName || '').toUpperCase();
+            const optUpper = (opt || '').toUpperCase();
+            
+            // Si le nom contient explicitement une raison sociale connue -> PRO
+            const hasProKeyword = PRO_KEYWORDS.some(kw => nameUpper.includes(kw));
+            if (hasProKeyword) return true;
+
+            // Si l'option contient RES (Résidentiel) -> Particulier
+            if (optUpper.includes('RES')) return false;
+
+            // Si heure limite <= 16:30 et pas RES -> très probablement un professionnel
+            const commitMins = timeToMinutes(commitTime);
+            if (commitMins <= 16 * 60 + 30) return true;
+
+            // Par défaut si pas RES et pas d'indice, si le nom ressemble à "NOM Prénom" (2 mots sans mot pro), particulier, sinon Pro
+            const words = nameUpper.replace(/[^A-ZÀ-ÿ\s]/g, '').trim().split(/\s+/);
+            if (words.length === 2 && !optUpper) return false;
+            
+            return !optUpper.includes('RES');
+        }
+
+        // =========================================================================
+        // 5. GÉOCODAGE (API ADRESSE DATA.GOUV.FR) & DÉTECTION DES ANOMALIES
+        // =========================================================================
+        async function geocodeSingleQuery(address, postal, city) {
+            const cleanAddr = `${address || ''} ${postal || ''} ${city || ''}`.trim().replace(/\s+/g, ' ');
+            const cacheKey = cleanAddr.toLowerCase();
+            
+            if (state.geoCache[cacheKey]) {
+                return state.geoCache[cacheKey];
+            }
+
+            try {
+                // Requête sur API Adresse de l'État français
+                const params = new URLSearchParams({ q: cleanAddr, limit: '1' });
+                if (postal && /^\d{5}$/.test(postal)) {
+                    params.append('postcode', postal);
+                }
+                const resp = await fetch(`https://api-adresse.data.gouv.fr/search/?${params.toString()}`);
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const data = await resp.json();
+
+                if (data && data.features && data.features.length > 0) {
+                    const feat = data.features[0];
+                    const [lng, lat] = feat.geometry.coordinates;
+                    const score = feat.properties.score || 0;
+                    const type = feat.properties.type || ''; // housenumber, street, locality, municipality
+                    const label = feat.properties.label || cleanAddr;
+
+                    const result = { lat, lng, score, type, label, found: true };
+                    state.geoCache[cacheKey] = result;
+                    return result;
+                }
+
+                // Deuxième tentative sans filtre postcode strict au cas où le CP Excel comporte une coquille
+                const respFallback = await fetch(`https://api-adresse.data.gouv.fr/search/?q=${encodeURIComponent(cleanAddr)}&limit=1`);
+                const dataFallback = await respFallback.json();
+                if (dataFallback && dataFallback.features && dataFallback.features.length > 0) {
+                    const feat = dataFallback.features[0];
+                    const [lng, lat] = feat.geometry.coordinates;
+                    const result = {
+                        lat, lng,
+                        score: (feat.properties.score || 0) * 0.85,
+                        type: feat.properties.type || '',
+                        label: feat.properties.label || cleanAddr,
+                        found: true
+                    };
+                    state.geoCache[cacheKey] = result;
+                    return result;
+                }
+
+                return { found: false, score: 0, type: '', label: '', lat: null, lng: null };
+            } catch (err) {
+                console.warn('Erreur géocodage:', cleanAddr, err);
+                return { found: false, score: 0, type: '', label: '', lat: null, lng: null };
+            }
+        }
+
+        async function geocodeDepot(showFeedback = false) {
+            const addrInput = document.getElementById('cfgDepotAddress').value.trim();
+            if (!addrInput) return;
+            const res = await geocodeSingleQuery(addrInput, '', '');
+            if (res.found) {
+                state.depot = {
+                    address: addrInput,
+                    lat: res.lat,
+                    lng: res.lng,
+                    label: res.label
+                };
+                if (showFeedback) {
+                    showToast(`Dépôt localisé : ${res.label}`, "success");
+                    if (state.stops.length > 0) runOptimization();
+                }
+            } else if (showFeedback) {
+                showToast("Impossible de localiser cette adresse de dépôt.", "error");
+            }
+        }
+
+        async function geocodeAllPending(autoOptimizeAfter = false) {
+            if (state.isGeocoding) return;
+            const toProcess = state.stops.filter(s => s.geoStatus === 'PENDING' || s.lat === null);
+            if (toProcess.length === 0) {
+                evaluateGeoAnomalies();
+                updateAllUI();
+                if (autoOptimizeAfter) runOptimization();
+                return;
+            }
+
+            state.isGeocoding = true;
+            const total = state.stops.length;
+            let done = total - toProcess.length;
+
+            // Traitement par lots parallèles de 6 requêtes pour une rapidité maximale sans saturer l'API
+            const batchSize = 6;
+            for (let i = 0; i < toProcess.length; i += batchSize) {
+                const batch = toProcess.slice(i, i + batchSize);
+                await Promise.all(batch.map(async (stop) => {
+                    const res = await geocodeSingleQuery(stop.address, stop.postal, stop.city);
+                    if (res.found) {
+                        stop.lat = res.lat;
+                        stop.lng = res.lng;
+                        stop.geoScore = res.score;
+                        stop.geoType = res.type;
+                        stop.geoLabel = res.label;
+                        stop.geoStatus = 'OK';
+                    } else {
+                        stop.lat = null;
+                        stop.lng = null;
+                        stop.geoScore = 0;
+                        stop.geoType = '';
+                        stop.geoLabel = '';
+                        stop.geoStatus = 'ERROR';
+                        stop.geoIssueReason = 'Adresse introuvable';
+                    }
+                    done++;
+                }));
+
+                const pct = Math.round((done / total) * 100);
+                document.getElementById('geoProgressBar').style.width = `${pct}%`;
+                document.getElementById('geoProgressText').textContent = `${done} / ${total}`;
+                document.getElementById('geoStatusMessage').textContent = `Géocodage en cours (${pct}%)...`;
+            }
+
+            localStorage.setItem('dispatchpro_geocache_v1', JSON.stringify(state.geoCache));
+            state.isGeocoding = false;
+
+            evaluateGeoAnomalies();
+            updateAllUI();
+
+            const issuesCount = state.stops.filter(s => s.geoStatus === 'ERROR' || s.geoStatus === 'WARNING').length;
+            document.getElementById('geoStatusMessage').textContent = issuesCount > 0
+                ? `Terminé : ${issuesCount} point(s) à vérifier ou corriger.`
+                : `Tous les points (${total}) sont géocodés avec précision.`;
+
+            if (autoOptimizeAfter) {
+                runOptimization();
+            }
+        }
+
+        // Détecte les adresses imprécises (centre-ville uniquement, faible score, ou point aberrant > 45km)
+        function evaluateGeoAnomalies() {
+            const validStops = state.stops.filter(s => s.lat !== null && s.lng !== null);
+            if (validStops.length === 0) return;
+
+            // Calcul de la médiane géographique (barycentre robuste) pour détecter les outliers
+            const lats = validStops.map(s => s.lat).sort((a, b) => a - b);
+            const lngs = validStops.map(s => s.lng).sort((a, b) => a - b);
+            const medLat = lats[Math.floor(lats.length / 2)];
+            const medLng = lngs[Math.floor(lngs.length / 2)];
+
+            state.stops.forEach(s => {
+                if (s.lat === null || s.lng === null) {
+                    s.geoStatus = 'ERROR';
+                    s.geoIssueReason = 'Introuvable';
+                    return;
+                }
+
+                const distFromMedian = haversineKm(s.lat, s.lng, medLat, medLng);
+                const reasons = [];
+
+                if (distFromMedian > 45) {
+                    reasons.push(`Éloigné (${Math.round(distFromMedian)} km du secteur)`);
+                }
+                if (s.geoScore < 0.48) {
+                    reasons.push(`Score faible (${Math.round(s.geoScore * 100)}%)`);
+                } else if (s.geoType === 'municipality') {
+                    reasons.push('Centroïde commune (rue non trouvée)');
+                } else if (s.geoType === 'locality' && s.geoScore < 0.65) {
+                    reasons.push('Lieu-dit approximatif');
+                }
+
+                if (reasons.length > 0) {
+                    s.geoStatus = 'WARNING';
+                    s.geoIssueReason = reasons.join(' • ');
+                } else {
+                    s.geoStatus = 'OK';
+                    s.geoIssueReason = '';
+                }
+            });
+        }
+
+        // =========================================================================
+        // 6. MOTEUR D'OPTIMISATION MULTI-TOURNÉES (VRPTW - 3 PRIORITÉS STRICTES)
+        // =========================================================================
+        function haversineKm(lat1, lon1, lat2, lon2) {
+            const R = 6371;
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                      Math.sin(dLon / 2) * Math.sin(dLon / 2);
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        }
+
+        // Distance routière estimée (détour moyen 1.32x en zone périurbaine/rurale)
+        function roadKm(lat1, lon1, lat2, lon2) {
+            return haversineKm(lat1, lon1, lat2, lon2) * 1.32;
+        }
+
+        // Temps de trajet en minutes (vitesse moyenne 38 km/h + 1 min de manœuvre)
+        function travelMinutes(lat1, lon1, lat2, lon2) {
+            const km = roadKm(lat1, lon1, lat2, lon2);
+            return (km / 38) * 60 + (km > 0.1 ? 1.2 : 0.2);
+        }
+
+        function runOptimization() {
+            const numRoutes = Math.max(1, Math.min(30, parseInt(document.getElementById('cfgRoutesCount').value) || 12));
+            const startTimeStr = document.getElementById('cfgStartTime').value || '08:30';
+            const startMins = timeToMinutes(startTimeStr);
+            const stopDuration = parseInt(document.getElementById('cfgStopDuration').value) || 4;
+
+            populateRouteSelectors();
+
+            const validStops = state.stops.filter(s => s.lat !== null && s.lng !== null);
+            if (validStops.length === 0) {
+                showToast("Aucun point géocodé disponible pour lancer l'optimisation.", "warning");
+                return;
+            }
+
+            const depot = state.depot;
+
+            // --- ÉTAPE A : CLUSTERING GÉOGRAPHIQUE ÉQUILIBRÉ (K-MEANS + RÉPARTITION <12H) ---
+            // On sépare les arrêts imposés manuellement par l'utilisateur des arrêts libres
+            const freeStops = validStops.filter(s => !s.manualRouteId || s.manualRouteId < 1 || s.manualRouteId > numRoutes);
+            
+            // Initialisation de K centroïdes par découpage angulaire (Sweep) autour du dépôt
+            const sortedByAngle = [...freeStops].sort((a, b) => {
+                const angA = Math.atan2(a.lat - depot.lat, a.lng - depot.lng);
+                const angB = Math.atan2(b.lat - depot.lat, b.lng - depot.lng);
+                return angA - angB;
+            });
+
+            let centroids = [];
+            for (let k = 0; k < numRoutes; k++) {
+                if (sortedByAngle.length > 0) {
+                    const idx = Math.floor((k + 0.5) * sortedByAngle.length / numRoutes) % sortedByAngle.length;
+                    centroids.push({ lat: sortedByAngle[idx].lat, lng: sortedByAngle[idx].lng });
+                } else {
+                    centroids.push({ lat: depot.lat, lng: depot.lng });
+                }
+            }
+
+            // 15 itérations de K-Means pondéré avec contrainte de capacité et d'équilibrage des < 12h
+            const targetSize = Math.ceil(freeStops.length / numRoutes);
+            const urgentCount = freeStops.filter(s => s.isUrgent12).length;
+            const targetUrgent = Math.ceil(urgentCount / numRoutes) + 1;
+
+            let assignments = new Map();
+
+            for (let iter = 0; iter < 15; iter++) {
+                const clusterCounts = new Array(numRoutes).fill(0);
+                const clusterUrgents = new Array(numRoutes).fill(0);
+                const clusterStops = Array.from({ length: numRoutes }, () => []);
+
+                // On affecte d'abord les colis urgents < 12h pour qu'ils soient bien répartis sur les 12 tournées
+                const prioritizedForAssign = [...freeStops].sort((a, b) => {
+                    if (a.isUrgent12 !== b.isUrgent12) return a.isUrgent12 ? -1 : 1;
+                    // Puis les plus éloignés du dépôt en premier pour ancrer les secteurs
+                    const dA = haversineKm(depot.lat, depot.lng, a.lat, a.lng);
+                    const dB = haversineKm(depot.lat, depot.lng, b.lat, b.lng);
+                    return dB - dA;
+                });
+
+                for (const stop of prioritizedForAssign) {
+                    let bestK = 0;
+                    let bestCost = Infinity;
+
+                    for (let k = 0; k < numRoutes; k++) {
+                        const dist = haversineKm(stop.lat, stop.lng, centroids[k].lat, centroids[k].lng);
+                        // Pénalité progressive si le cluster dépasse la taille cible (équilibrage des 12 tournées)
+                        const sizeRatio = clusterCounts[k] / Math.max(1, targetSize);
+                        const sizePenalty = sizeRatio > 1.05 ? Math.pow(sizeRatio - 1.05, 2) * 18 : 0;
+                        
+                        // Pénalité si un cluster accumule trop d'impératifs < 12h00
+                        const urgentPenalty = (stop.isUrgent12 && clusterUrgents[k] >= targetUrgent) ? 25 : 0;
+
+                        const cost = dist + sizePenalty + urgentPenalty;
+                        if (cost < bestCost) {
+                            bestCost = cost;
+                            bestK = k;
+                        }
+                    }
+
+                    assignments.set(stop.id, bestK + 1);
+                    clusterCounts[bestK]++;
+                    if (stop.isUrgent12) clusterUrgents[bestK]++;
+                    clusterStops[bestK].push(stop);
+                }
+
+                // Mise à jour des centroïdes
+                for (let k = 0; k < numRoutes; k++) {
+                    if (clusterStops[k].length > 0) {
+                        const sumLat = clusterStops[k].reduce((acc, s) => acc + s.lat, 0);
+                        const sumLng = clusterStops[k].reduce((acc, s) => acc + s.lng, 0);
+                        centroids[k] = {
+                            lat: sumLat / clusterStops[k].length,
+                            lng: sumLng / clusterStops[k].length
+                        };
+                    }
+                }
+            }
+
+            // Regroupement par tournée (1..numRoutes)
+            const buckets = Array.from({ length: numRoutes }, () => []);
+            validStops.forEach(s => {
+                const rId = (s.manualRouteId && s.manualRouteId >= 1 && s.manualRouteId <= numRoutes)
+                    ? s.manualRouteId
+                    : assignments.get(s.id);
+                s.routeId = rId;
+                buckets[rId - 1].push(s);
+            });
+
+            // --- ÉTAPE B : ORDONNANCEMENT CHRONOLOGIQUE STRICT PAR TOURNÉE (PRIORITÉS 1, 2, 3) ---
+            const optimizedRoutes = buckets.map((stopsInRoute, idx) => {
+                return sequenceSingleRoute(idx + 1, stopsInRoute, depot, startMins, stopDuration);
+            });
+
+            // --- ÉTAPE C : RÉÉQUILIBRAGE SI UN COLIS < 12H00 DÉPASSE MIDI ---
+            // Si une tournée a un dépassement < 12h00, on tente de transférer un arrêt < 12h vers une tournée voisine qui a de la marge avant 12h
+            for (let pass = 0; pass < 3; pass++) {
+                let improved = false;
+                for (let r = 0; r < optimizedRoutes.length; r++) {
+                    const lateUrgent = optimizedRoutes[r].stops.find(s => s.isUrgent12 && !s.manualRouteId && s.etaMinutes > 12 * 60);
+                    if (lateUrgent) {
+                        // Chercher une tournée voisine avec de la marge avant 11h45
+                        let bestNeighbor = -1;
+                        let bestDist = Infinity;
+                        for (let other = 0; other < optimizedRoutes.length; other++) {
+                            if (other === r) continue;
+                            const otherLastUrgentEta = optimizedRoutes[other].lastUrgentEta || startMins;
+                            if (otherLastUrgentEta < 11 * 60 + 35 && optimizedRoutes[other].stops.length > 0) {
+                                const cStop = optimizedRoutes[other].stops[0];
+                                const d = haversineKm(lateUrgent.lat, lateUrgent.lng, cStop.lat, cStop.lng);
+                                if (d < bestDist && d < 25) {
+                                    bestDist = d;
+                                    bestNeighbor = other;
+                                }
+                            }
+                        }
+                        if (bestNeighbor !== -1) {
+                            buckets[r] = buckets[r].filter(s => s.id !== lateUrgent.id);
+                            lateUrgent.routeId = bestNeighbor + 1;
+                            buckets[bestNeighbor].push(lateUrgent);
+                            optimizedRoutes[r] = sequenceSingleRoute(r + 1, buckets[r], depot, startMins, stopDuration);
+                            optimizedRoutes[bestNeighbor] = sequenceSingleRoute(bestNeighbor + 1, buckets[bestNeighbor], depot, startMins, stopDuration);
+                            improved = true;
+                        }
+                    }
+                }
+                if (!improved) break;
+            }
+
+            state.routes = optimizedRoutes;
+            updateAllUI();
+            showToast(`Optimisation terminée sur ${numRoutes} tournées !`, "success");
+        }
+
+        // Ordonnance une tournée individuelle selon les 3 priorités strictes
+        function sequenceSingleRoute(routeId, stops, depot, startMins, stopDuration) {
+            if (stops.length === 0) {
+                return {
+                    routeId,
+                    color: ROUTE_COLORS[(routeId - 1) % ROUTE_COLORS.length],
+                    stops: [],
+                    totalKm: 0,
+                    totalPcs: 0,
+                    urgentCount: 0,
+                    urgentOnTimeCount: 0,
+                    lastUrgentEta: null,
+                    proCount: 0,
+                    partCount: 0,
+                    endTimeStr: minutesToTime(startMins),
+                    citiesSummary: []
+                };
+            }
+
+            // Séparation en 3 groupes de priorité :
+            // 1. Impératifs < 12h00 (Priorité 1 absolue)
+            // 2. Professionnels standards (fenêtres 08h00-12h00 et 14h00-18h00)
+            // 3. Particuliers (flexibles toute la journée, idéaux entre 12h00 et 14h00 !)
+            const urgentStops = stops.filter(s => s.isUrgent12);
+            const proStops = stops.filter(s => !s.isUrgent12 && s.isPro);
+            const partStops = stops.filter(s => !s.isUrgent12 && !s.isPro);
+
+            // Optimisation TSP (Plus proche voisin + 2-opt) sur le bloc matinal < 12h00 (Priorité 1 + Priorité 3)
+            const orderedUrgent = optimizeSegmentTSP(urgentStops, depot, null);
+
+            // Simulation horaire du bloc < 12h00
+            let currentLat = depot.lat;
+            let currentLng = depot.lng;
+            let currentTime = startMins;
+            const finalSequence = [];
+
+            for (const s of orderedUrgent) {
+                const tMins = travelMinutes(currentLat, currentLng, s.lat, s.lng);
+                currentTime += tMins;
+                s.etaMinutes = Math.round(currentTime);
+                s.legKm = roadKm(currentLat, currentLng, s.lat, s.lng);
+                s.windowStatus = s.etaMinutes <= 12 * 60 ? 'OK_12H' : 'LATE_12H';
+                finalSequence.push(s);
+                currentTime += stopDuration;
+                currentLat = s.lat;
+                currentLng = s.lng;
+            }
+
+            // Remaining stops : Pros et Particuliers
+            // Règle Priorité 2 & 3 :
+            // - Tant qu'il est avant 11h50, on peut insérer le Pro ou Particulier le plus proche sur le chemin
+            // - Entre 12h00 (720 min) et 14h00 (840 min), les Pros sont FERMÉS : on livre exclusivement les Particuliers les plus proches !
+            // - À partir de 14h00 (840 min), les Pros rouvrent : on livre les Pros restants (avant 18h00) et les derniers Particuliers en minimisant les km !
+            let remainingPros = [...proStops];
+            let remainingParts = [...partStops];
+
+            while (remainingPros.length > 0 || remainingParts.length > 0) {
+                const isLunchBreak = (currentTime >= 11 * 60 + 55 && currentTime < 14 * 60);
+                
+                let candidates = [];
+                if (isLunchBreak) {
+                    // Pendant la coupure 12h-14h : priorité absolue aux Particuliers
+                    if (remainingParts.length > 0) {
+                        candidates = remainingParts;
+                    } else {
+                        // Plus aucun particulier disponible pendant la pause midi -> le chauffeur attend 14h00 pour le Pro le plus proche
+                        currentTime = 14 * 60;
+                        candidates = remainingPros;
+                    }
+                } else if (currentTime < 11 * 60 + 55) {
+                    // Matinée après les <12h : on prend le plus proche (Pro ou Particulier) si l'arrivée tombe avant 11h58
+                    const validMorningPros = remainingPros.filter(p => (currentTime + travelMinutes(currentLat, currentLng, p.lat, p.lng)) <= 11 * 60 + 58);
+                    candidates = [...validMorningPros, ...remainingParts];
+                    if (candidates.length === 0) {
+                        // Les pros restants sont trop loin pour avant 12h -> on bascule sur les pros à 14h00
+                        currentTime = 14 * 60;
+                        candidates = remainingPros;
+                    }
+                } else {
+                    // Après-midi (>= 14h00) : on priorise légèrement les Pros pour qu'ils soient livrés avant 18h00, tout en minimisant les km
+                    candidates = [...remainingPros, ...remainingParts];
+                }
+
+                // Sélection du meilleur prochain arrêt (minimisation distance + priorité Pro avant 18h)
+                let bestStop = null;
+                let bestScore = Infinity;
+
+                for (const cand of candidates) {
+                    const dist = roadKm(currentLat, currentLng, cand.lat, cand.lng);
+                    // Après 14h, léger bonus pour livrer les pros avant 17h45
+                    const proUrgencyBonus = (currentTime >= 14 * 60 && cand.isPro) ? -1.5 : 0;
+                    const score = dist + proUrgencyBonus;
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestStop = cand;
+                    }
+                }
+
+                if (!bestStop) break;
+
+                // Retirer de la liste correspondante
+                if (bestStop.isPro) {
+                    remainingPros = remainingPros.filter(x => x.id !== bestStop.id);
+                } else {
+                    remainingParts = remainingParts.filter(x => x.id !== bestStop.id);
+                }
+
+                const tMins = travelMinutes(currentLat, currentLng, bestStop.lat, bestStop.lng);
+                currentTime += tMins;
+
+                // Si c'est un Pro et qu'on arrive juste à 12h02, attente 14h00
+                if (bestStop.isPro && currentTime > 12 * 60 && currentTime < 14 * 60) {
+                    currentTime = 14 * 60;
+                }
+
+                bestStop.etaMinutes = Math.round(currentTime);
+                bestStop.legKm = roadKm(currentLat, currentLng, bestStop.lat, bestStop.lng);
+                
+                if (bestStop.isPro) {
+                    bestStop.windowStatus = (bestStop.etaMinutes <= 18 * 60) ? 'OK_PRO' : 'LATE_PRO';
+                } else {
+                    bestStop.windowStatus = 'OK_PART';
+                }
+
+                finalSequence.push(bestStop);
+                currentTime += stopDuration;
+                currentLat = bestStop.lat;
+                currentLng = bestStop.lng;
+            }
+
+            // Distance retour au dépôt
+            const returnKm = roadKm(currentLat, currentLng, depot.lat, depot.lng);
+            const totalKm = finalSequence.reduce((acc, s) => acc + s.legKm, 0) + returnKm;
+            const totalPcs = finalSequence.reduce((acc, s) => acc + (s.pcs || 1), 0);
+            const urgentOnTimeCount = finalSequence.filter(s => s.isUrgent12 && s.etaMinutes <= 12 * 60).length;
+            const urgentStopsDone = finalSequence.filter(s => s.isUrgent12);
+            const lastUrgentEta = urgentStopsDone.length > 0 ? urgentStopsDone[urgentStopsDone.length - 1].etaMinutes : null;
+
+            // Calcul de l'aperçu des villes desservies (triées par nombre d'arrêts décroissant)
+            const cityCounts = {};
+            finalSequence.forEach(s => {
+                const c = (s.city || 'Inconnue').toUpperCase();
+                cityCounts[c] = (cityCounts[c] || 0) + 1;
+            });
+            const citiesSummary = Object.entries(cityCounts)
+                .map(([city, count]) => ({ city, count }))
+                .sort((a, b) => b.count - a.count);
+
+            return {
+                routeId,
+                color: ROUTE_COLORS[(routeId - 1) % ROUTE_COLORS.length],
+                stops: finalSequence,
+                totalKm: Math.round(totalKm * 10) / 10,
+                returnKm: Math.round(returnKm * 10) / 10,
+                totalPcs,
+                urgentCount: urgentStopsDone.length,
+                urgentOnTimeCount,
+                lastUrgentEta,
+                proCount: finalSequence.filter(s => s.isPro).length,
+                partCount: finalSequence.filter(s => !s.isPro).length,
+                endTimeStr: minutesToTime(currentTime + (returnKm / 42) * 60),
+                citiesSummary
+            };
+        }
+
+        // Algorithme TSP Plus Proche Voisin + Amélioration 2-Opt pour minimiser les km sur un segment
+        function optimizeSegmentTSP(points, startPoint, endPoint) {
+            if (points.length <= 1) return [...points];
+
+            // 1. Plus proche voisin depuis startPoint
+            const unvisited = [...points];
+            const route = [];
+            let curr = startPoint;
+
+            while (unvisited.length > 0) {
+                let bestIdx = 0;
+                let bestDist = Infinity;
+                for (let i = 0; i < unvisited.length; i++) {
+                    const d = haversineKm(curr.lat, curr.lng, unvisited[i].lat, unvisited[i].lng);
+                    if (d < bestDist) {
+                        bestDist = d;
+                        bestIdx = i;
+                    }
+                }
+                curr = unvisited[bestIdx];
+                route.push(curr);
+                unvisited.splice(bestIdx, 1);
+            }
+
+            // 2. Amélioration locale 2-opt (décroise les trajets)
+            if (route.length >= 4) {
+                let improved = true;
+                let loops = 0;
+                while (improved && loops < 30) {
+                    improved = false;
+                    loops++;
+                    for (let i = 0; i < route.length - 2; i++) {
+                        for (let j = i + 1; j < route.length - 1; j++) {
+                            const prevI = i === 0 ? startPoint : route[i - 1];
+                            const dCurrent = haversineKm(prevI.lat, prevI.lng, route[i].lat, route[i].lng) +
+                                             haversineKm(route[j].lat, route[j].lng, route[j + 1].lat, route[j + 1].lng);
+                            const dSwapped = haversineKm(prevI.lat, prevI.lng, route[j].lat, route[j].lng) +
+                                             haversineKm(route[i].lat, route[i].lng, route[j + 1].lat, route[j + 1].lng);
+                            if (dSwapped + 0.01 < dCurrent) {
+                                const reversed = route.slice(i, j + 1).reverse();
+                                route.splice(i, j - i + 1, ...reversed);
+                                improved = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            return route;
+        }
+
+        // =========================================================================
+        // 7. MISE À JOUR DE L'INTERFACE (KPI, TABLEAU, CARTE, CARTES TOURNÉES)
+        // =========================================================================
+        function updateAllUI() {
+            updateKPIs();
+            renderAddressesTable();
+            renderMapAndTimeline();
+            renderSummaryCards();
+            lucide.createIcons();
+        }
+
+        function updateKPIs() {
+            const totalStops = state.stops.length;
+            const totalPcs = state.stops.reduce((acc, s) => acc + (s.pcs || 1), 0);
+            const urgentCount = state.stops.filter(s => s.isUrgent12).length;
+            const proCount = state.stops.filter(s => s.isPro).length;
+            const partCount = totalStops - proCount;
+            const issuesCount = state.stops.filter(s => s.geoStatus === 'ERROR' || s.geoStatus === 'WARNING').length;
+            const totalKm = state.routes.reduce((acc, r) => acc + r.totalKm, 0);
+
+            document.getElementById('kpiTotalStops').textContent = `${totalStops} / ${totalPcs}`;
+            document.getElementById('kpiUrgentCount').textContent = urgentCount;
+            document.getElementById('kpiProPartCount').textContent = `${proCount} / ${partCount}`;
+            document.getElementById('kpiGeoIssues').textContent = issuesCount;
+            document.getElementById('kpiTotalKm').textContent = `${Math.round(totalKm)} km`;
+
+            document.getElementById('count-ALL').textContent = totalStops;
+            document.getElementById('count-ISSUES').textContent = issuesCount;
+            document.getElementById('count-URGENT').textContent = urgentCount;
+            document.getElementById('count-PRO').textContent = proCount;
+            document.getElementById('count-PART').textContent = partCount;
+
+            const badgeIssues = document.getElementById('badgeTabIssues');
+            if (issuesCount > 0) {
+                badgeIssues.textContent = issuesCount;
+                badgeIssues.classList.remove('hidden');
+            } else {
+                badgeIssues.classList.add('hidden');
+            }
+
+            const errorOnlyCount = state.stops.filter(s => s.geoStatus === 'ERROR').length;
+            const btnDelErr = document.getElementById('btnDeleteGeoErrors');
+            if (errorOnlyCount > 0) {
+                btnDelErr.classList.remove('hidden');
+            } else {
+                btnDelErr.classList.add('hidden');
+            }
+        }
+
+        function setAddressFilter(filter) {
+            state.currentFilter = filter;
+            document.querySelectorAll('.addr-filter-btn').forEach(btn => {
+                btn.classList.remove('bg-slate-800', 'text-white');
+                btn.classList.add('bg-white');
+            });
+            const active = document.getElementById(`filter-${filter}`);
+            if (active) {
+                active.classList.remove('bg-white');
+                active.classList.add('bg-slate-800', 'text-white');
+            }
+            renderAddressesTable();
+        }
+
+        function renderAddressesTable() {
+            const tbody = document.getElementById('addressesTableBody');
+            const search = (document.getElementById('addressSearchInput').value || '').toLowerCase().trim();
+
+            let filtered = state.stops.filter(s => {
+                if (state.currentFilter === 'ISSUES' && s.geoStatus !== 'ERROR' && s.geoStatus !== 'WARNING') return false;
+                if (state.currentFilter === 'URGENT' && !s.isUrgent12) return false;
+                if (state.currentFilter === 'PRO' && !s.isPro) return false;
+                if (state.currentFilter === 'PART' && s.isPro) return false;
+
+                if (search) {
+                    const hay = `${s.customerName} ${s.address} ${s.postal} ${s.city}`.toLowerCase();
+                    if (!hay.includes(search)) return false;
+                }
+                return true;
+            });
+
+            if (filtered.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="9" class="py-10 text-center text-slate-400">Aucun arrêt ne correspond à ce filtre.</td></tr>`;
+                return;
+            }
+
+            tbody.innerHTML = filtered.map((s, idx) => {
+                // Badge statut géocodage
+                let geoBadge = '';
+                if (s.geoStatus === 'OK') {
+                    geoBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200" title="${escapeHtml(s.geoLabel)}">✓ OK (${Math.round(s.geoScore * 100)}%)</span>`;
+                } else if (s.geoStatus === 'WARNING') {
+                    geoBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-300" title="${escapeHtml(s.geoIssueReason)}">⚠️ ${escapeHtml(s.geoIssueReason)}</span>`;
+                } else if (s.geoStatus === 'ERROR') {
+                    geoBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-300">❌ Introuvable</span>`;
+                } else {
+                    geoBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600">⏳ En attente</span>`;
+                }
+
+                // Bouton bascule Pro / Particulier
+                const typeBtn = s.isPro
+                    ? `<button onclick="toggleStopPro('${s.id}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-100 hover:bg-sky-200 text-sky-800 border border-sky-200 transition cursor-pointer" title="Cliquer pour basculer en Particulier">🏢 PRO (8h-12h/14h-18h)</button>`
+                    : `<button onclick="toggleStopPro('${s.id}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-100 hover:bg-emerald-200 text-emerald-800 border border-emerald-200 transition cursor-pointer" title="Cliquer pour basculer en Professionnel">🏠 Particulier</button>`;
+
+                // Bouton bascule Impératif < 12h00
+                const urgentBtn = s.isUrgent12
+                    ? `<button onclick="toggleStopUrgent('${s.id}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-2xs transition cursor-pointer" title="Cliquer pour retirer l'impératif midi">⏰ &lt; 12h00 (${s.commitTime})</button>`
+                    : `<button onclick="toggleStopUrgent('${s.id}')" class="px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-100 hover:bg-slate-200 text-slate-600 transition cursor-pointer" title="Cliquer pour passer en impératif < 12h00">Standard (${s.commitTime})</button>`;
+
+                // Badge Tournée
+                const rColor = s.routeId ? ROUTE_COLORS[(s.routeId - 1) % ROUTE_COLORS.length] : '#94a3b8';
+                const routeBadge = s.routeId
+                    ? `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold text-white" style="background-color:${rColor}">T${s.routeId}</span>`
+                    : `<span class="text-slate-400">-</span>`;
+
+                const rowHighlight = s.geoStatus === 'ERROR' ? 'bg-rose-50/40' : (s.geoStatus === 'WARNING' ? 'bg-amber-50/40' : 'hover:bg-slate-50');
+
+                return `
+                    <tr class="${rowHighlight} transition">
+                        <td class="py-2.5 px-3 font-mono text-slate-400">${idx + 1}</td>
+                        <td class="py-2.5 px-3">${geoBadge}</td>
+                        <td class="py-2.5 px-3">${typeBtn}</td>
+                        <td class="py-2.5 px-3">${urgentBtn}</td>
+                        <td class="py-2.5 px-3 font-semibold text-slate-800 max-w-[200px] truncate" title="${escapeHtml(s.customerName)}">${escapeHtml(s.customerName)}</td>
+                        <td class="py-2.5 px-3">
+                            <div class="font-medium text-slate-800">${escapeHtml(s.address)}</div>
+                            <div class="text-[11px] text-slate-500 font-semibold">${escapeHtml(s.postal)} ${escapeHtml(s.city)}</div>
+                        </td>
+                        <td class="py-2.5 px-3 text-center font-bold text-slate-700">${s.pcs}</td>
+                        <td class="py-2.5 px-3 text-center">${routeBadge}</td>
+                        <td class="py-2.5 px-3 text-right whitespace-nowrap">
+                            <button onclick="openEditModal('${s.id}')" class="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition cursor-pointer" title="Modifier l'adresse et re-géocoder">
+                                <i data-lucide="edit-2" class="w-4 h-4"></i>
+                            </button>
+                            <button onclick="deleteStop('${s.id}')" class="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer" title="Supprimer cet arrêt">
+                                <i data-lucide="trash-2" class="w-4 h-4"></i>
+                            </button>
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+
+            lucide.createIcons();
+        }
+
+        // =========================================================================
+        // 8. ACTIONS INTERACTIVES (PRO/PART, <12H, ÉDITION, SUPPRESSION)
+        // =========================================================================
+        function toggleStopPro(id) {
+            const stop = state.stops.find(s => s.id === id);
+            if (!stop) return;
+            stop.isPro = !stop.isPro;
+            updateAllUI();
+            showToast(`${stop.customerName} basculé en ${stop.isPro ? 'Professionnel' : 'Particulier'}. Pensez à relancer l'optimisation.`, "info");
+        }
+
+        function toggleStopUrgent(id) {
+            const stop = state.stops.find(s => s.id === id);
+            if (!stop) return;
+            stop.isUrgent12 = !stop.isUrgent12;
+            if (stop.isUrgent12 && timeToMinutes(stop.commitTime) > 12 * 60) {
+                stop.commitTime = '12:00';
+            }
+            updateAllUI();
+            showToast(`${stop.customerName} : ${stop.isUrgent12 ? 'Impératif < 12h00 activé' : 'Passé en horaire standard'}.`, "info");
+        }
+
+        function deleteStop(id) {
+            const stop = state.stops.find(s => s.id === id);
+            if (!stop) return;
+            state.stops = state.stops.filter(s => s.id !== id);
+            if (state.routes.length > 0) {
+                runOptimization();
+            } else {
+                updateAllUI();
+            }
+            showToast(`Arrêt "${stop.customerName}" supprimé.`, "warning");
+        }
+
+        function deleteAllGeoErrors() {
+            const before = state.stops.length;
+            state.stops = state.stops.filter(s => s.geoStatus !== 'ERROR');
+            const deleted = before - state.stops.length;
+            if (deleted > 0) {
+                if (state.routes.length > 0) runOptimization();
+                else updateAllUI();
+                showToast(`${deleted} adresse(s) introuvable(s) supprimée(s).`, "warning");
+            }
+        }
+
+        // Modale d'édition / ajout d'adresse
+        function openEditModal(id) {
+            const stop = state.stops.find(s => s.id === id);
+            if (!stop) return;
+
+            document.getElementById('editModalTitle').innerHTML = `<i data-lucide="edit-3" class="w-4 h-4 text-blue-600"></i><span>Modifier & Re-géocoder l'adresse</span>`;
+            document.getElementById('editStopId').value = stop.id;
+            document.getElementById('editCustomerName').value = stop.customerName;
+            document.getElementById('editAddress').value = stop.address;
+            document.getElementById('editPostal').value = stop.postal;
+            document.getElementById('editCity').value = stop.city;
+            document.getElementById('editIsPro').value = String(stop.isPro);
+            document.getElementById('editCommitTime').value = stop.commitTime || '18:00';
+            document.getElementById('editPcs').value = stop.pcs || 1;
+            document.getElementById('editRouteId').value = stop.manualRouteId || stop.routeId || '';
+            document.getElementById('editOpt').value = stop.opt || '';
+            document.getElementById('btnDeleteInModal').classList.remove('hidden');
+
+            const debugBox = document.getElementById('editGeoDebugBox');
+            if (stop.lat && stop.lng) {
+                debugBox.innerHTML = `<strong>Position actuelle :</strong> ${escapeHtml(stop.geoLabel)} <br><span class="text-slate-400">GPS : ${stop.lat.toFixed(5)}, ${stop.lng.toFixed(5)} • Précision : ${Math.round(stop.geoScore * 100)}% (${stop.geoType})</span>`;
+            } else {
+                debugBox.innerHTML = `<span class="text-rose-600 font-semibold">⚠️ Adresse non géocodée. Corrigez la rue, le code postal ou la ville puis validez.</span>`;
+            }
+
+            const modal = document.getElementById('editModal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            lucide.createIcons();
+        }
+
+        function openAddAddressModal() {
+            document.getElementById('editModalTitle').innerHTML = `<i data-lucide="plus-circle" class="w-4 h-4 text-blue-600"></i><span>Ajouter une nouvelle adresse</span>`;
+            document.getElementById('editStopId').value = 'NEW';
+            document.getElementById('editCustomerName').value = '';
+            document.getElementById('editAddress').value = '';
+            document.getElementById('editPostal').value = '57450';
+            document.getElementById('editCity').value = '';
+            document.getElementById('editIsPro').value = 'false';
+            document.getElementById('editCommitTime').value = '18:00';
+            document.getElementById('editPcs').value = 1;
+            document.getElementById('editRouteId').value = '';
+            document.getElementById('editOpt').value = '';
+            document.getElementById('btnDeleteInModal').classList.add('hidden');
+            document.getElementById('editGeoDebugBox').innerHTML = `Saisissez l'adresse complète : elle sera automatiquement géocodée.`;
+
+            const modal = document.getElementById('editModal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            lucide.createIcons();
+        }
+
+        function closeEditModal() {
+            const modal = document.getElementById('editModal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function deleteCurrentModalStop() {
+            const id = document.getElementById('editStopId').value;
+            closeEditModal();
+            if (id && id !== 'NEW') deleteStop(id);
+        }
+
+        async function saveAddressEdit(e) {
+            e.preventDefault();
+            const id = document.getElementById('editStopId').value;
+            const customerName = document.getElementById('editCustomerName').value.trim();
+            const address = document.getElementById('editAddress').value.trim();
+            const postal = document.getElementById('editPostal').value.trim();
+            const city = document.getElementById('editCity').value.trim().toUpperCase();
+            const isPro = document.getElementById('editIsPro').value === 'true';
+            const commitTime = document.getElementById('editCommitTime').value || '18:00';
+            const pcs = parseInt(document.getElementById('editPcs').value) || 1;
+            const manualRouteVal = document.getElementById('editRouteId').value;
+            const manualRouteId = manualRouteVal ? parseInt(manualRouteVal) : null;
+            const opt = document.getElementById('editOpt').value.trim().toUpperCase();
+
+            closeEditModal();
+            showToast("Géocodage de l'adresse en cours...", "info");
+
+            // Invalider le cache pour cette nouvelle requête afin de forcer une recherche fraîche
+            const queryKey = `${address} ${postal} ${city}`.trim().replace(/\s+/g, ' ').toLowerCase();
+            delete state.geoCache[queryKey];
+
+            const geoRes = await geocodeSingleQuery(address, postal, city);
+
+            let stopObj;
+            if (id === 'NEW') {
+                stopObj = {
+                    id: 'stop_' + Date.now(),
+                    origSeq: state.stops.length + 1,
+                    routeId: manualRouteId,
+                    etaMinutes: null,
+                    legKm: 0
+                };
+                state.stops.unshift(stopObj);
+            } else {
+                stopObj = state.stops.find(s => s.id === id);
+            }
+
+            if (!stopObj) return;
+
+            stopObj.customerName = customerName;
+            stopObj.address = address;
+            stopObj.postal = postal;
+            stopObj.city = city;
+            stopObj.isPro = isPro;
+            stopObj.commitTime = commitTime;
+            stopObj.isUrgent12 = isBeforeNoon(commitTime);
+            stopObj.pcs = pcs;
+            stopObj.manualRouteId = manualRouteId;
+            stopObj.opt = opt;
+
+            if (geoRes.found) {
+                stopObj.lat = geoRes.lat;
+                stopObj.lng = geoRes.lng;
+                stopObj.geoScore = geoRes.score;
+                stopObj.geoType = geoRes.type;
+                stopObj.geoLabel = geoRes.label;
+                stopObj.geoStatus = 'OK';
+                showToast(`Adresse géocodée : ${geoRes.label} (${Math.round(geoRes.score * 100)}%)`, "success");
+            } else {
+                stopObj.lat = null;
+                stopObj.lng = null;
+                stopObj.geoStatus = 'ERROR';
+                stopObj.geoIssueReason = 'Adresse introuvable';
+                showToast("Adresse toujours introuvable. Vérifiez l'orthographe de la rue ou du code postal.", "error");
+            }
+
+            localStorage.setItem('dispatchpro_geocache_v1', JSON.stringify(state.geoCache));
+            evaluateGeoAnomalies();
+            updateAllUI();
+        }
+
+        // =========================================================================
+        // 9. CARTOGRAPHIE LEAFLET & TIMELINE CHRONOLOGIQUE
+        // =========================================================================
+        function selectMapRoute(val) {
+            state.selectedMapRoute = val;
+            document.getElementById('mapRouteSelect').value = val;
+            renderMapAndTimeline();
+        }
+
+        function renderMapAndTimeline() {
+            if (!map || !mapLayersGroup) return;
+            mapLayersGroup.clearLayers();
+
+            const bounds = [];
+
+            // Marqueur du dépôt
+            const depotIcon = L.divIcon({
+                className: 'custom-div-icon',
+                html: `<div style="background:#0f172a;color:#fff;width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:3px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.4);font-weight:800;font-size:12px;">D</div>`,
+                iconSize: [30, 30],
+                iconAnchor: [15, 15]
+            });
+            L.marker([state.depot.lat, state.depot.lng], { icon: depotIcon })
+                .bindPopup(`<strong>Dépôt de départ</strong><br>${escapeHtml(state.depot.label)}<br>Départ : ${document.getElementById('cfgStartTime').value}`)
+                .addTo(mapLayersGroup);
+            bounds.push([state.depot.lat, state.depot.lng]);
+
+            const sel = state.selectedMapRoute;
+            const routesToDisplay = sel === 'ALL'
+                ? state.routes
+                : state.routes.filter(r => String(r.routeId) === String(sel));
+
+            routesToDisplay.forEach(route => {
+                if (route.stops.length === 0) return;
+
+                // Tracé de la polyligne Dépôt -> Arrêts -> Dépôt
+                const latlngs = [[state.depot.lat, state.depot.lng]];
+                route.stops.forEach(s => latlngs.push([s.lat, s.lng]));
+                latlngs.push([state.depot.lat, state.depot.lng]);
+
+                L.polyline(latlngs, {
+                    color: route.color,
+                    weight: sel === 'ALL' ? 2.5 : 4,
+                    opacity: sel === 'ALL' ? 0.65 : 0.9,
+                    dashArray: sel === 'ALL' ? null : '6, 4'
+                }).addTo(mapLayersGroup);
+
+                // Marqueurs numérotés pour chaque arrêt
+                route.stops.forEach((s, idx) => {
+                    bounds.push([s.lat, s.lng]);
+                    const shapeStyle = s.isUrgent12
+                        ? 'border-radius:4px;transform:rotate(45deg);border:2px solid #fff;'
+                        : (s.isPro ? 'border-radius:5px;border:2px solid #fff;' : 'border-radius:50%;border:2px solid #fff;');
+                    const textTransform = s.isUrgent12 ? 'transform:rotate(-45deg);' : '';
+
+                    const icon = L.divIcon({
+                        className: 'custom-div-icon',
+                        html: `<div style="background:${route.color};color:#fff;width:24px;height:24px;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.35);font-size:10px;font-weight:700;${shapeStyle}"><span style="${textTransform}">${idx + 1}</span></div>`,
+                        iconSize: [24, 24],
+                        iconAnchor: [12, 12]
+                    });
+
+                    const etaStr = s.etaMinutes ? minutesToTime(s.etaMinutes) : '--:--';
+                    const popupHtml = `
+                        <div class="text-xs space-y-1 min-w-[200px]">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="font-bold text-white px-2 py-0.5 rounded-full text-[10px]" style="background:${route.color}">Tournée ${route.routeId} • Arrêt #${idx + 1}</span>
+                                <span class="font-bold text-slate-700">ETA ${etaStr}</span>
+                            </div>
+                            <p class="font-bold text-slate-900 text-sm pt-1">${escapeHtml(s.customerName)}</p>
+                            <p class="text-slate-600">${escapeHtml(s.address)}<br><strong>${escapeHtml(s.postal)} ${escapeHtml(s.city)}</strong></p>
+                            <div class="flex flex-wrap gap-1 pt-1">
+                                <span class="px-1.5 py-0.5 rounded bg-slate-100 font-semibold">${s.isPro ? '🏢 Pro' : '🏠 Particulier'}</span>
+                                ${s.isUrgent12 ? '<span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-bold">⏰ < 12h00</span>' : ''}
+                                <span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 font-semibold">${s.pcs} colis</span>
+                            </div>
+                            <div class="pt-2 flex gap-1.5 border-t border-slate-100 mt-1">
+                                <button onclick="openEditModal('${s.id}')" class="flex-1 bg-blue-600 text-white py-1 px-2 rounded font-semibold cursor-pointer">Modifier / Réaffecter</button>
+                            </div>
+                        </div>
+                    `;
+
+                    L.marker([s.lat, s.lng], { icon }).bindPopup(popupHtml).addTo(mapLayersGroup);
+                });
+            });
+
+            if (bounds.length > 1) {
+                map.fitBounds(bounds, { padding: [30, 30] });
+            }
+
+            // Mise à jour de la timeline à gauche de la carte
+            const banner = document.getElementById('selectedRouteBanner');
+            const timeline = document.getElementById('routeTimelineList');
+
+            if (sel === 'ALL') {
+                banner.innerHTML = `
+                    <div class="flex items-center justify-between">
+                        <span class="font-bold text-blue-900">Vue globale des ${state.routes.length} tournées</span>
+                        <span class="text-[11px] font-semibold text-blue-700">${state.stops.filter(s => s.lat).length} arrêts</span>
+                    </div>
+                    <p class="text-[11px] text-blue-700 mt-0.5">Sélectionnez une tournée ci-dessus pour inspecter son séquencement horaire.</p>
+                `;
+
+                timeline.innerHTML = state.routes.map(r => {
+                    const citiesPreview = r.citiesSummary.slice(0, 3).map(c => `${c.city} (${c.count})`).join(', ');
+                    return `
+                        <div onclick="selectMapRoute('${r.routeId}')" class="p-2.5 rounded-xl border border-slate-200 hover:border-blue-400 hover:bg-blue-50/30 transition cursor-pointer">
+                            <div class="flex items-center justify-between">
+                                <div class="flex items-center gap-2">
+                                    <span class="w-3.5 h-3.5 rounded-full inline-block" style="background:${r.color}"></span>
+                                    <span class="font-bold text-xs text-slate-800">Tournée ${r.routeId}</span>
+                                    <span class="text-[11px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-semibold">${r.stops.length} arrêts • ${r.totalPcs} colis</span>
+                                </div>
+                                <span class="text-xs font-bold text-slate-700">${r.totalKm} km</span>
+                            </div>
+                            <p class="text-[11px] text-slate-500 mt-1 truncate"><strong>Villes :</strong> ${citiesPreview || 'Aucune'}</p>
+                            <div class="flex items-center gap-2 mt-1 text-[10px]">
+                                <span class="${r.urgentOnTimeCount === r.urgentCount ? 'text-emerald-700 bg-emerald-50' : 'text-rose-700 bg-rose-50'} px-1.5 py-0.5 rounded font-semibold">
+                                    &lt;12h : ${r.urgentOnTimeCount}/${r.urgentCount}
+                                </span>
+                                <span class="text-sky-700 bg-sky-50 px-1.5 py-0.5 rounded font-semibold">Pros: ${r.proCount}</span>
+                                <span class="text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">Fin ~${r.endTimeStr}</span>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            } else {
+                const route = state.routes.find(r => String(r.routeId) === String(sel));
+                if (!route) return;
+
+                const citiesText = route.citiesSummary.map(c => `${c.city} (${c.count})`).join(' • ');
+                banner.innerHTML = `
+                    <div class="flex items-center justify-between">
+                        <span class="font-bold text-sm flex items-center gap-2" style="color:${route.color}">
+                            <span class="w-3 h-3 rounded-full inline-block" style="background:${route.color}"></span>
+                            Tournée ${route.routeId} (${route.stops.length} arrêts / ${route.totalKm} km)
+                        </span>
+                        <button onclick="exportSingleRoutePDF(${route.routeId})" class="bg-blue-600 text-white text-[11px] font-semibold px-2 py-1 rounded-lg cursor-pointer">PDF T${route.routeId}</button>
+                    </div>
+                    <p class="text-[11px] text-slate-700 mt-1"><strong>Villes :</strong> ${citiesText || 'Aucune'}</p>
+                `;
+
+                timeline.innerHTML = route.stops.map((s, idx) => {
+                    const etaStr = s.etaMinutes ? minutesToTime(s.etaMinutes) : '--:--';
+                    const isLate12 = s.isUrgent12 && s.etaMinutes > 12 * 60;
+                    return `
+                        <div class="p-2 rounded-xl border ${isLate12 ? 'border-rose-300 bg-rose-50/50' : 'border-slate-100 hover:bg-slate-50'} text-xs flex items-start justify-between gap-2">
+                            <div class="flex items-start gap-2 min-w-0">
+                                <span class="w-5 h-5 rounded-full text-white text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5" style="background:${route.color}">${idx + 1}</span>
+                                <div class="min-w-0">
+                                    <div class="flex items-center gap-1.5 flex-wrap">
+                                        <span class="font-bold text-slate-900">${etaStr}</span>
+                                        ${s.isUrgent12 ? `<span class="text-[10px] font-bold px-1.5 py-0.2 rounded ${isLate12 ? 'bg-rose-600 text-white' : 'bg-rose-100 text-rose-800'}">&lt;12h00</span>` : ''}
+                                        <span class="text-[10px] font-semibold px-1.5 py-0.2 rounded ${s.isPro ? 'bg-sky-100 text-sky-800' : 'bg-emerald-100 text-emerald-800'}">${s.isPro ? 'PRO' : 'PART'}</span>
+                                    </div>
+                                    <p class="font-semibold text-slate-800 truncate">${escapeHtml(s.customerName)}</p>
+                                    <p class="text-[11px] text-slate-500 truncate">${escapeHtml(s.address)}, ${escapeHtml(s.postal)} ${escapeHtml(s.city)}</p>
+                                </div>
+                            </div>
+                            <button onclick="openEditModal('${s.id}')" class="text-slate-400 hover:text-blue-600 p-1 shrink-0 cursor-pointer" title="Modifier">
+                                <i data-lucide="edit-2" class="w-3.5 h-3.5"></i>
+                            </button>
+                        </div>
+                    `;
+                }).join('');
+            }
+            lucide.createIcons();
+        }
+
+        // =========================================================================
+        // 10. CARTES DE SYNTHÈSE DES 12 TOURNÉES & APERÇU DES VILLES
+        // =========================================================================
+        function renderSummaryCards() {
+            const grid = document.getElementById('routesCardsGrid');
+            if (!state.routes || state.routes.length === 0) {
+                grid.innerHTML = `<div class="col-span-full bg-white border border-slate-200 rounded-2xl p-10 text-center text-slate-400 text-sm">Lancez l'optimisation pour générer les 12 feuilles de tournées et l'aperçu des villes desservies.</div>`;
+                return;
+            }
+
+            grid.innerHTML = state.routes.map(r => {
+                const urgentOk = r.urgentOnTimeCount === r.urgentCount;
+                const lastUrgentStr = r.lastUrgentEta ? minutesToTime(r.lastUrgentEta) : 'Aucun';
+
+                const citiesBadges = r.citiesSummary.length > 0
+                    ? r.citiesSummary.map(c => `
+                        <span class="inline-flex items-center gap-1 bg-slate-100 border border-slate-200 text-slate-800 text-[11px] font-semibold px-2 py-0.5 rounded-md">
+                            ${escapeHtml(c.city)} <span class="bg-white text-slate-600 px-1 rounded text-[10px] font-bold">${c.count}</span>
+                        </span>
+                    `).join('')
+                    : `<span class="text-xs text-slate-400 italic">Aucune commune affectée</span>`;
+
+                return `
+                    <div class="bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden flex flex-col justify-between">
+                        <div>
+                            <!-- En-tête de la carte tournée -->
+                            <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between" style="border-top: 4px solid ${r.color}">
+                                <div class="flex items-center gap-2">
+                                    <span class="w-7 h-7 rounded-xl text-white font-bold text-xs flex items-center justify-center shadow-2xs" style="background:${r.color}">T${r.routeId}</span>
+                                    <div>
+                                        <h3 class="text-sm font-bold text-slate-800">Tournée N° ${r.routeId}</h3>
+                                        <p class="text-[11px] text-slate-500">Départ ${document.getElementById('cfgStartTime').value} • Fin est. <strong>${r.endTimeStr}</strong></p>
+                                    </div>
+                                </div>
+                                <div class="text-right">
+                                    <span class="text-sm font-extrabold text-slate-800">${r.totalKm} km</span>
+                                    <span class="block text-[11px] text-slate-500">${r.stops.length} arrêts / ${r.totalPcs} colis</span>
+                                </div>
+                            </div>
+
+                            <!-- Indicateurs Priorités 1 & 2 -->
+                            <div class="px-4 py-2.5 bg-slate-50/70 border-b border-slate-100 grid grid-cols-2 gap-2 text-[11px]">
+                                <div class="p-2 rounded-xl border ${urgentOk ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900' : 'bg-rose-50 border-rose-300 text-rose-900'}">
+                                    <span class="block text-[10px] uppercase font-bold opacity-75">Priorité 1 (&lt; 12h00)</span>
+                                    <span class="font-extrabold text-xs">${r.urgentOnTimeCount} / ${r.urgentCount} livrés &lt;12h</span>
+                                    <span class="block text-[10px] mt-0.5">Dernier &lt;12h : <strong>${lastUrgentStr}</strong></span>
+                                </div>
+                                <div class="p-2 rounded-xl bg-white border border-slate-200 text-slate-800">
+                                    <span class="block text-[10px] uppercase font-bold text-slate-400">Priorité 2 (Typologie)</span>
+                                    <span class="font-bold text-xs text-sky-700">🏢 ${r.proCount} Pros</span> • 
+                                    <span class="font-bold text-xs text-emerald-700">🏠 ${r.partCount} Part.</span>
+                                    <span class="block text-[10px] text-slate-500 mt-0.5">Pros: 8h-12h / 14h-18h</span>
+                                </div>
+                            </div>
+
+                            <!-- Aperçu rapide des villes desservies -->
+                            <div class="p-4">
+                                <h4 class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center gap-1">
+                                    <i data-lucide="map-pin" class="w-3.5 h-3.5 text-slate-500"></i>
+                                    Villes desservies (${r.citiesSummary.length})
+                                </h4>
+                                <div class="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                                    ${citiesBadges}
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Pied de carte : Voir sur carte & Export PDF individuel -->
+                        <div class="px-4 py-2.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-2">
+                            <button onclick="switchTab('map'); selectMapRoute('${r.routeId}');" class="text-xs font-semibold text-slate-700 hover:text-blue-600 flex items-center gap-1 cursor-pointer">
+                                <i data-lucide="map" class="w-3.5 h-3.5"></i>
+                                <span>Voir itinéraire</span>
+                            </button>
+                            <button onclick="exportSingleRoutePDF(${r.routeId})" class="bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition cursor-pointer">
+                                <i data-lucide="file-down" class="w-3.5 h-3.5"></i>
+                                <span>Feuille PDF T${r.routeId}</span>
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            lucide.createIcons();
+        }
+
+        // =========================================================================
+        // 11. EXPORT PDF DES FEUILLES DE TOURNÉES OPTIMISÉES & EXPORT EXCEL
+        // =========================================================================
+        function exportAllRoutesPDF() {
+            if (!state.routes || state.routes.length === 0) {
+                showToast("Aucune tournée optimisée à exporter.", "warning");
+                return;
+            }
+            const activeRoutes = state.routes.filter(r => r.stops.length > 0);
+            if (activeRoutes.length === 0) {
+                showToast("Toutes les tournées sont vides.", "warning");
+                return;
+            }
+            generateRoutesPDF(activeRoutes, `Feuilles_Tournees_Dispatch_${new Date().toISOString().slice(0, 10)}.pdf`);
+        }
+
+        function exportSingleRoutePDF(routeId) {
+            const route = state.routes.find(r => r.routeId === routeId);
+            if (!route || route.stops.length === 0) {
+                showToast(`La tournée ${routeId} est vide.`, "warning");
+                return;
+            }
+            generateRoutesPDF([route], `Feuille_Tournee_${routeId}_${new Date().toISOString().slice(0, 10)}.pdf`);
+        }
+
+        function generateRoutesPDF(routesList, filename) {
+            const { jsPDF } = window.jspdf;
+            const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+            const startTime = document.getElementById('cfgStartTime').value || '08:30';
+            const todayStr = new Date().toLocaleDateString('fr-FR');
+
+            routesList.forEach((route, pageIndex) => {
+                if (pageIndex > 0) doc.addPage();
+
+                // Bandeau supérieur
+                doc.setFillColor(15, 23, 42);
+                doc.rect(10, 10, 190, 22, 'F');
+
+                doc.setTextColor(255, 255, 255);
+                doc.setFontSize(14);
+                doc.setFont('helvetica', 'bold');
+                doc.text(`FEUILLE DE ROUTE — TOURNÉE N° ${route.routeId}`, 15, 19);
+
+                doc.setFontSize(9);
+                doc.setFont('helvetica', 'normal');
+                doc.text(`Date : ${todayStr}  |  Départ Dépôt : ${startTime}  |  Fin estimée : ${route.endTimeStr}`, 15, 26);
+
+                doc.setFont('helvetica', 'bold');
+                doc.text(`${route.stops.length} Arrêts  •  ${route.totalPcs} Colis  •  ~${route.totalKm} km`, 195, 19, { align: 'right' });
+                doc.setFont('helvetica', 'normal');
+                doc.text(`Impératifs <12h : ${route.urgentCount}  |  Pros : ${route.proCount}  |  Part. : ${route.partCount}`, 195, 26, { align: 'right' });
+
+                // Encadré Villes desservies
+                const citiesStr = route.citiesSummary.map(c => `${c.city} (${c.count})`).join(', ');
+                doc.setFillColor(241, 245, 249);
+                doc.rect(10, 34, 190, 12, 'F');
+                doc.setTextColor(30, 41, 59);
+                doc.setFontSize(8.5);
+                doc.setFont('helvetica', 'bold');
+                doc.text('Villes desservies :', 13, 39);
+                doc.setFont('helvetica', 'normal');
+                const splitCities = doc.splitTextToSize(citiesStr || 'Aucune', 155);
+                doc.text(splitCities[0], 42, 39);
+                if (splitCities[1]) doc.text(splitCities[1], 13, 44);
+
+                // Tableau des arrêts chronologiques
+                const tableBody = route.stops.map((s, idx) => {
+                    const eta = s.etaMinutes ? minutesToTime(s.etaMinutes) : '--:--';
+                    const prio = s.isUrgent12 ? `IMPÉRATIF <12h\n(${s.commitTime})` : `Limite ${s.commitTime}`;
+                    const typeLabel = s.isPro ? 'PRO\n(8-12/14-18)' : 'Particulier';
+                    return [
+                        idx + 1,
+                        eta,
+                        prio,
+                        typeLabel,
+                        s.customerName,
+                        `${s.address}\n${s.postal} ${s.city}`,
+                        s.pcs,
+                        s.opt || '-',
+                        '' // Colonne émargement / observation chauffeur
+                    ];
+                });
+
+                doc.autoTable({
+                    startY: 49,
+                    margin: { left: 10, right: 10 },
+                    head: [['#', 'ETA', 'Priorité', 'Type', 'Client / Destinataire', 'Adresse & Commune', 'Colis', 'Opt', 'Émargement / Obs.']],
+                    body: tableBody,
+                    theme: 'grid',
+                    styles: { fontSize: 7.5, cellPadding: 2, valign: 'middle', textColor: [15, 23, 42] },
+                    headStyles: { fillColor: [37, 99, 235], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+                    columnStyles: {
+                        0: { cellWidth: 7, halign: 'center', fontStyle: 'bold' },
+                        1: { cellWidth: 11, halign: 'center', fontStyle: 'bold' },
+                        2: { cellWidth: 23, halign: 'center' },
+                        3: { cellWidth: 18, halign: 'center' },
+                        4: { cellWidth: 34, fontStyle: 'bold' },
+                        5: { cellWidth: 48 },
+                        6: { cellWidth: 9, halign: 'center', fontStyle: 'bold' },
+                        7: { cellWidth: 12, halign: 'center' },
+                        8: { cellWidth: 28 }
+                    },
+                    didParseCell: function(data) {
+                        if (data.section === 'body') {
+                            const stop = route.stops[data.row.index];
+                            if (stop && stop.isUrgent12) {
+                                data.cell.styles.fillColor = [254, 242, 242];
+                                if (data.column.index === 2) {
+                                    data.cell.styles.textColor = [185, 28, 28];
+                                    data.cell.styles.fontStyle = 'bold';
+                                }
+                            } else if (stop && stop.isPro && data.column.index === 3) {
+                                data.cell.styles.textColor = [3, 105, 161];
+                                data.cell.styles.fontStyle = 'bold';
+                            }
+                        }
+                    }
+                });
+            });
+
+            doc.save(filename);
+            showToast(`PDF généré : ${filename}`, "success");
+        }
+
+        function exportRoutesExcel() {
+            if (!state.routes || state.routes.length === 0) {
+                showToast("Aucune tournée optimisée à exporter.", "warning");
+                return;
+            }
+            const rows = [];
+            state.routes.forEach(r => {
+                r.stops.forEach((s, idx) => {
+                    rows.push({
+                        'Tournée': `T${r.routeId}`,
+                        'Ordre': idx + 1,
+                        'Heure Estimée (ETA)': s.etaMinutes ? minutesToTime(s.etaMinutes) : '',
+                        'Impératif <12h': s.isUrgent12 ? 'OUI (<12h00)' : 'Non',
+                        'Typologie': s.isPro ? 'Professionnel' : 'Particulier',
+                        'Client': s.customerName,
+                        'Adresse': s.address,
+                        'Code Postal': s.postal,
+                        'Ville': s.city,
+                        'Heure Limite': s.commitTime,
+                        'Colis (Pcs)': s.pcs,
+                        'Options': s.opt,
+                        'Distance étape (km)': Math.round(s.legKm * 10) / 10
+                    });
+                });
+            });
+
+            const ws = XLSX.utils.json_to_sheet(rows);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, 'Dispatch_12_Tournees');
+            XLSX.writeFile(wb, `Dispatch_Optimise_${new Date().toISOString().slice(0, 10)}.xlsx`);
+            showToast("Fichier Excel des tournées exporté !", "success");
+        }
+
+        // =========================================================================
+        // 12. JEU D'ESSAI DÉMO (MOSELLE EST - 60 POINTS RÉALISTES)
+        // =========================================================================
+        function loadDemoData() {
+            const sampleRaw = [
+                { name: "PHARMACIE DU CENTRE", addr: "42 Rue Nationale", postal: "57600", city: "FORBACH", commit: "12:00", opt: "", pcs: 3 },
+                { name: "GARAGE MULLER SARL", addr: "15 Avenue Saint-Rémy", postal: "57600", city: "FORBACH", commit: "12:00", opt: "DSIGN", pcs: 2 },
+                { name: "DUPONT Jean-Marc", addr: "8 Rue des Jardins", postal: "57600", city: "FORBACH", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "CABINET DR WEBER", addr: "24 Rue de Verdun", postal: "57600", city: "FORBACH", commit: "12:00", opt: "", pcs: 1 },
+                { name: "SCHNEIDER Claire", addr: "112 Rue Principale", postal: "57460", city: "BEHREN-LES-FORBACH", commit: "18:00", opt: "RES", pcs: 2 },
+                { name: "BOULANGERIE KLEIN", addr: "5 Place de la République", postal: "57460", city: "BEHREN-LES-FORBACH", commit: "12:00", opt: "", pcs: 4 },
+                { name: "MEYER Thomas", addr: "19 Rue des Roses", postal: "57460", city: "BEHREN-LES-FORBACH", commit: "20:00", opt: "RES", pcs: 1 },
+                { name: "INTERMARCHE EXPRESS", addr: "2 Rue de Forbach", postal: "57520", city: "GROSBLIEDERSTROFF", commit: "12:00", opt: "", pcs: 8 },
+                { name: "WAGNER Sophie", addr: "34 Rue de Sarreguemines", postal: "57520", city: "GROSBLIEDERSTROFF", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "PHARMACIE DE LA SARRE", addr: "14 Rue Nationale", postal: "57200", city: "SARREGUEMINES", commit: "12:00", opt: "", pcs: 2 },
+                { name: "LABORATOIRE BIOMED", addr: "7 Rue Poincaré", postal: "57200", city: "SARREGUEMINES", commit: "12:00", opt: "DSIGN", pcs: 3 },
+                { name: "BECKER Laurent", addr: "51 Rue de Bitche", postal: "57200", city: "SARREGUEMINES", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "HOTEL DE VILLE MAIRIE", addr: "2 Rue du Maire Massing", postal: "57200", city: "SARREGUEMINES", commit: "16:30", opt: "", pcs: 2 },
+                { name: "ZIMMERMANN Luc", addr: "18 Rue des Hêtres", postal: "57200", city: "SARREGUEMINES", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "VEOLIA EAU AGENCE", addr: "12 Rue de la Paix", postal: "57200", city: "SARREGUEMINES", commit: "17:00", opt: "", pcs: 5 },
+                { name: "FISCHER Nathalie", addr: "9 Rue Principale", postal: "57910", city: "HAMBACH", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "SMART FRANCE SAS", addr: "Europôle de Sarreguemines", postal: "57910", city: "HAMBACH", commit: "12:00", opt: "", pcs: 6 },
+                { name: "SCHMITT Patrick", addr: "27 Rue de l'Église", postal: "57510", city: "PUTTELANGE-AUX-LACS", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "PHARMACIE DES LACS", addr: "10 Rue Wilson", postal: "57510", city: "PUTTELANGE-AUX-LACS", commit: "12:00", opt: "", pcs: 2 },
+                { name: "KOCH Émilie", addr: "4 Impasse des Lilas", postal: "57510", city: "PUTTELANGE-AUX-LACS", commit: "20:00", opt: "RES", pcs: 1 },
+                { name: "GARAGE DU VAL DE SARRE", addr: "68 Avenue Poincaré", postal: "57430", city: "SARRALBE", commit: "12:00", opt: "", pcs: 3 },
+                { name: "HOFFMANN Julien", addr: "15 Rue Napoléon", postal: "57430", city: "SARRALBE", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "CLINIQUE SAINT-NABOR", addr: "29 Rue de Brack", postal: "57500", city: "SAINT-AVOLD", commit: "12:00", opt: "DSIGN", pcs: 4 },
+                { name: "LECLERC SAINT-AVOLD", addr: "Route de Carling", postal: "57500", city: "SAINT-AVOLD", commit: "12:00", opt: "", pcs: 10 },
+                { name: "MARTIN Sébastien", addr: "14 Rue Poincaré", postal: "57500", city: "SAINT-AVOLD", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "OPTIC 2000", addr: "32 Rue Hirschauer", postal: "57500", city: "SAINT-AVOLD", commit: "18:00", opt: "", pcs: 1 },
+                { name: "LAURENT Mélanie", addr: "6 Rue des Vosges", postal: "57500", city: "SAINT-AVOLD", commit: "18:00", opt: "RES", pcs: 2 },
+                { name: "PHARMACIE DU MARCHE", addr: "18 Place du Marché", postal: "57800", city: "FREYMING-MERLEBACH", commit: "12:00", opt: "", pcs: 2 },
+                { name: "ROTH Alexandre", addr: "45 Rue Nationale", postal: "57800", city: "FREYMING-MERLEBACH", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "CARROSSERIE EST AUTO", addr: "9 Rue de l'Industrie", postal: "57800", city: "FREYMING-MERLEBACH", commit: "17:00", opt: "", pcs: 3 },
+                { name: "SIMON Valérie", addr: "21 Rue de la Forêt", postal: "57470", city: "HOMBOURG-HAUT", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "MAIRIE HOMBOURG-HAUT", addr: "Place de l'Hôtel de Ville", postal: "57470", city: "HOMBOURG-HAUT", commit: "16:30", opt: "", pcs: 2 },
+                { name: "HENRY Christophe", addr: "11 Rue Principale", postal: "57450", city: "FAREBERSVILLER", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "SUPERMARCHE MATCH", addr: "Avenue Saint-Jean", postal: "57450", city: "FAREBERSVILLER", commit: "12:00", opt: "", pcs: 5 },
+                { name: "GARCIA Isabelle", addr: "3 Rue des Champs", postal: "57450", city: "THEDING", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "VOGEL Olivier", addr: "28 Rue Principale", postal: "57450", city: "HENRIVILLE", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "CABINET DENTAIRE DR LUX", addr: "14 Rue Nationale", postal: "57350", city: "STIRING-WENDEL", commit: "12:00", opt: "", pcs: 1 },
+                { name: "BERNARD Céline", addr: "72 Rue Nationale", postal: "57350", city: "STIRING-WENDEL", commit: "18:00", opt: "RES", pcs: 2 },
+                { name: "PETIT Nicolas", addr: "5 Rue des Mines", postal: "57350", city: "SPICHEREN", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "RESTAURANT LE CHALET", addr: "19 Rue de Sarreguemines", postal: "57460", city: "BOUSBACH", commit: "12:00", opt: "", pcs: 3 },
+                { name: "DURAND Patricia", addr: "12 Rue de Behren", postal: "57460", city: "KERBACH", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "MOREAU Guillaume", addr: "33 Rue Principale", postal: "57980", city: "DIEBLING", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "BOULANGERIE DU VILLAGE", addr: "2 Rue de l'Église", postal: "57980", city: "TENTELING", commit: "12:00", opt: "", pcs: 2 },
+                { name: "THOMAS Sandrine", addr: "16 Rue du Stade", postal: "57990", city: "HUNDLING", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "KLEIN Frédéric", addr: "44 Rue Principale", postal: "57990", city: "IPPLING", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "GARAGE DU PONT", addr: "85 Route de Nancy", postal: "57200", city: "REMELFING", commit: "17:00", opt: "", pcs: 2 },
+                { name: "LEFEBVRE Marine", addr: "7 Rue de la Gare", postal: "57910", city: "NEUFGRANGE", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "PHARMACIE SAINT-MARTIN", addr: "3 Place de l'Église", postal: "57730", city: "FOLSCHVILLER", commit: "12:00", opt: "", pcs: 2 },
+                { name: "RICHARD David", addr: "19 Avenue Foch", postal: "57730", city: "FOLSCHVILLER", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "COLLEGE JEAN MOULIN", addr: "10 Rue des Écoles", postal: "57730", city: "VALMONT", commit: "16:30", opt: "", pcs: 3 },
+                { name: "DUBOIS Laetitia", addr: "25 Rue Principale", postal: "57150", city: "CREUTZWALD", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "INTERMARCHE CREUTZWALD", addr: "Rue de la Houve", postal: "57150", city: "CREUTZWALD", commit: "12:00", opt: "", pcs: 7 },
+                { name: "BANQUE POPULAIRE", addr: "14 Rue de la Gare", postal: "57150", city: "CREUTZWALD", commit: "12:00", opt: "DSIGN", pcs: 1 },
+                { name: "ANDRE Maxime", addr: "6 Rue des Sapins", postal: "57890", city: "PORCELETTE", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "CARREFOUR MARKET", addr: "Avenue du Général de Gaulle", postal: "57490", city: "L'HOPITAL", commit: "12:00", opt: "", pcs: 4 },
+                { name: "MERCIER Stéphanie", addr: "31 Rue de Carling", postal: "57490", city: "L'HOPITAL", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "BLANC Jérôme", addr: "12 Rue Principale", postal: "57540", city: "PETITE-ROSSELLE", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "PHARMACIE DE LA FRONTIERE", addr: "58 Rue Principale", postal: "57540", city: "PETITE-ROSSELLE", commit: "12:00", opt: "", pcs: 2 },
+                { name: "FOURNIER Amélie", addr: "9 Rue des Prés", postal: "57600", city: "OETING", commit: "18:00", opt: "RES", pcs: 1 },
+                { name: "ADRESSE TEST MAL GEOCODEE", addr: "9999 Rue Inexistante Introuvable", postal: "57600", city: "FORBACH", commit: "18:00", opt: "RES", pcs: 1 }
+            ];
+
+            state.stops = sampleRaw.map((item, idx) => {
+                const isUrgent12 = isBeforeNoon(item.commit);
+                const isPro = detectIsPro(item.name, item.opt, item.commit);
+                return {
+                    id: 'demo_' + idx + '_' + Date.now(),
+                    origSeq: idx + 1,
+                    customerName: item.name,
+                    address: item.addr,
+                    postal: item.postal,
+                    city: item.city,
+                    commitTime: item.commit,
+                    isUrgent12,
+                    isPro,
+                    opt: item.opt,
+                    pcs: item.pcs,
+                    lat: null,
+                    lng: null,
+                    geoStatus: 'PENDING',
+                    geoScore: 0,
+                    geoType: '',
+                    geoLabel: '',
+                    geoIssueReason: '',
+                    routeId: null,
+                    manualRouteId: null,
+                    etaMinutes: null,
+                    legKm: 0
+                };
+            });
+
+            state.routes = [];
+            updateAllUI();
+            showToast("Jeu d'essai (60 points Moselle Est) chargé. Géocodage et optimisation en cours...", "info");
+            geocodeAllPending(true);
+        }
+
+        function escapeHtml(str) {
+            if (!str) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+    </script>
+</body>
+</html>

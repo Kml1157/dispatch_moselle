@@ -1814,9 +1814,63 @@
             }
         }
 
+        function simulateSequenceTiming(seq, profileKey, depot, startMins) {
+            let currentLat = depot.lat;
+            let currentLng = depot.lng;
+            let currentTime = startMins;
+            let totalKm = 0;
+
+            for (const s of seq) {
+                const tMins = travelMinutes(currentLat, currentLng, s.lat, s.lng);
+                const lKm = roadKm(currentLat, currentLng, s.lat, s.lng);
+                currentTime += tMins;
+
+                // Respect des fenêtres pros : pas de livraison entre 12h00 et 14h00 sur un pro non-urgent
+                if (!s.isUrgent12 && s.isPro && currentTime > 12 * 60 && currentTime < 14 * 60) {
+                    currentTime = 14 * 60;
+                }
+
+                const sMins = getServiceDurationMinutes(s, profileKey);
+                s.etaMinutes = Math.round(currentTime);
+                s.etdMinutes = Math.round(currentTime + sMins);
+                s.legKm = Math.round(lKm * 10) / 10;
+                s.legMins = Math.round(tMins * 10) / 10;
+                s.serviceSecs = Math.round(sMins * 60);
+
+                currentTime += sMins;
+                totalKm += lKm;
+                currentLat = s.lat;
+                currentLng = s.lng;
+            }
+
+            const returnKm = roadKm(currentLat, currentLng, depot.lat, depot.lng);
+            const returnMins = travelMinutes(currentLat, currentLng, depot.lat, depot.lng);
+            totalKm += returnKm;
+
+            const urgentLateCount = seq.filter(s => s.isUrgent12 && s.etaMinutes > 11 * 60 + 55).length;
+            const urgentOverNoonCount = seq.filter(s => s.isUrgent12 && s.etaMinutes > 12 * 60).length;
+            const maxUrgentExcess = seq.reduce((mx, s) => {
+                if (s.isUrgent12 && s.etaMinutes > 11 * 60 + 55) {
+                    return Math.max(mx, s.etaMinutes - (11 * 60 + 55));
+                }
+                return mx;
+            }, 0);
+
+            return {
+                totalKm,
+                returnKm,
+                returnMins,
+                endTimeMins: currentTime + returnMins,
+                urgentLateCount,
+                urgentOverNoonCount,
+                maxUrgentExcess
+            };
+        }
+
         function sequenceSingleRoute(routeCfg, stops, depot, startMins) {
             const routeId = routeCfg.routeId;
             const profileObj = DRIVER_PROFILES[routeCfg.profile] || DRIVER_PROFILES.STANDARD;
+            const DEADLINE_TARGET = 11 * 60 + 55; // Cible de sécurité : 11h55
 
             if (stops.length === 0) {
                 return {
@@ -1840,98 +1894,61 @@
                 };
             }
 
-            const urgentStops = stops.filter(s => s.isUrgent12);
-            const proStops = stops.filter(s => !s.isUrgent12 && s.isPro);
-            const partStops = stops.filter(s => !s.isUrgent12 && !s.isPro);
+            // 1. Construction d'un itinéraire global le plus compact possible (sans forcer les <12h en 1er)
+            let finalSequence = optimizeSegmentTSP(stops, depot);
 
-            // Priorité 1 : Impératifs < 12h00 ordonnancés au plus court depuis Flévy (TSP + 2-Opt)
-            const orderedUrgent = optimizeSegmentTSP(urgentStops, depot);
+            // 2. Passe d'ajustement fenêtre <12h (cible 11h55) : on ne déplace que les arrêts réellement menacés, au moindre surcoût km
+            let sim = simulateSequenceTiming(finalSequence, profileObj.key, depot, startMins);
+            let safetyIter = 0;
+            while (sim.urgentLateCount > 0 && safetyIter < finalSequence.length * 2) {
+                safetyIter++;
+                // Trouver le premier arrêt <12h qui dépasse 11h55
+                const lateIdx = finalSequence.findIndex(s => s.isUrgent12 && s.etaMinutes > DEADLINE_TARGET);
+                if (lateIdx === -1 || lateIdx === 0) break;
 
-            let currentLat = depot.lat;
-            let currentLng = depot.lng;
-            let currentTime = startMins;
-            const finalSequence = [];
-
-            for (const s of orderedUrgent) {
-                const tMins = travelMinutes(currentLat, currentLng, s.lat, s.lng);
-                currentTime += tMins;
-                const sMins = getServiceDurationMinutes(s, profileObj.key);
-                s.etaMinutes = Math.round(currentTime);
-                s.etdMinutes = Math.round(currentTime + sMins);
-                s.legKm = Math.round(roadKm(currentLat, currentLng, s.lat, s.lng) * 10) / 10;
-                s.legMins = Math.round(tMins * 10) / 10;
-                s.serviceSecs = Math.round(sMins * 60);
-                finalSequence.push(s);
-                currentTime += sMins;
-                currentLat = s.lat;
-                currentLng = s.lng;
-            }
-
-            // Priorité 2 (Pros 08h-12h / 14h-18h) & Priorité 3 (Km min.)
-            let remainingPros = [...proStops];
-            let remainingParts = [...partStops];
-
-            while (remainingPros.length > 0 || remainingParts.length > 0) {
-                const isLunchWindow = (currentTime >= 11 * 60 + 55 && currentTime < 14 * 60);
-                let candidates = [];
-
-                if (isLunchWindow) {
-                    if (remainingParts.length > 0) {
-                        candidates = remainingParts;
-                    } else {
-                        currentTime = 14 * 60;
-                        candidates = remainingPros;
-                    }
-                } else if (currentTime < 11 * 60 + 55) {
-                    const morningPros = remainingPros.filter(p => (currentTime + travelMinutes(currentLat, currentLng, p.lat, p.lng)) <= 11 * 60 + 58);
-                    candidates = [...morningPros, ...remainingParts];
-                    if (candidates.length === 0) {
-                        currentTime = 14 * 60;
-                        candidates = remainingPros;
-                    }
-                } else {
-                    candidates = [...remainingPros, ...remainingParts];
-                }
-
-                let bestStop = null;
+                const lateStop = finalSequence[lateIdx];
+                let bestNewIdx = -1;
                 let bestScore = Infinity;
-                for (const cand of candidates) {
-                    const dist = roadKm(currentLat, currentLng, cand.lat, cand.lng);
-                    const proBonus = (currentTime >= 14 * 60 && cand.isPro) ? -1.4 : 0;
-                    if (dist + proBonus < bestScore) {
-                        bestScore = dist + proBonus;
-                        bestStop = cand;
+                const currentKm = sim.totalKm;
+
+                // Tester toutes les positions antérieures possibles pour intégrer cet arrêt au plus faible surcoût kilométrique
+                for (let targetIdx = 0; targetIdx < lateIdx; targetIdx++) {
+                    const candidateSeq = [...finalSequence];
+                    const [moved] = candidateSeq.splice(lateIdx, 1);
+                    candidateSeq.splice(targetIdx, 0, moved);
+
+                    const candSim = simulateSequenceTiming(candidateSeq, profileObj.key, depot, startMins);
+                    const movedLate = moved.etaMinutes > DEADLINE_TARGET;
+                    const kmDelta = candSim.totalKm - currentKm;
+
+                    // Privilégier les insertions qui ramènent l'arrêt <= 11h55 sans aggraver d'autres impératifs
+                    let score = kmDelta;
+                    if (movedLate) score += 1000 + (moved.etaMinutes - DEADLINE_TARGET) * 10;
+                    if (candSim.urgentLateCount > sim.urgentLateCount) score += 500;
+
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestNewIdx = targetIdx;
                     }
                 }
 
-                if (!bestStop) break;
-
-                if (bestStop.isPro) remainingPros = remainingPros.filter(x => x.id !== bestStop.id);
-                else remainingParts = remainingParts.filter(x => x.id !== bestStop.id);
-
-                currentTime += travelMinutes(currentLat, currentLng, bestStop.lat, bestStop.lng);
-                if (bestStop.isPro && currentTime > 12 * 60 && currentTime < 14 * 60) {
-                    currentTime = 14 * 60;
+                if (bestNewIdx !== -1 && bestNewIdx !== lateIdx) {
+                    const [moved] = finalSequence.splice(lateIdx, 1);
+                    finalSequence.splice(bestNewIdx, 0, moved);
+                    const nextSim = simulateSequenceTiming(finalSequence, profileObj.key, depot, startMins);
+                    // Arrêter si aucun progrès réel sur les retards
+                    if (nextSim.urgentLateCount >= sim.urgentLateCount && nextSim.maxUrgentExcess >= sim.maxUrgentExcess) {
+                        break;
+                    }
+                    sim = nextSim;
+                } else {
+                    break;
                 }
-
-                const tMinsLeg = travelMinutes(currentLat, currentLng, bestStop.lat, bestStop.lng);
-                const sMins = getServiceDurationMinutes(bestStop, profileObj.key);
-                bestStop.etaMinutes = Math.round(currentTime);
-                bestStop.etdMinutes = Math.round(currentTime + sMins);
-                bestStop.legKm = Math.round(roadKm(currentLat, currentLng, bestStop.lat, bestStop.lng) * 10) / 10;
-                bestStop.legMins = Math.round(tMinsLeg * 10) / 10;
-                bestStop.serviceSecs = Math.round(sMins * 60);
-
-                finalSequence.push(bestStop);
-                currentTime += sMins;
-                currentLat = bestStop.lat;
-                currentLng = bestStop.lng;
             }
 
-            // Retour impératif au 1, rue André Maginot, 57365 Flévy
-            const returnKm = roadKm(currentLat, currentLng, depot.lat, depot.lng);
-            const returnTravelMins = travelMinutes(currentLat, currentLng, depot.lat, depot.lng);
-            const totalKm = finalSequence.reduce((acc, s) => acc + s.legKm, 0) + returnKm;
+            // Calcul final propre des ETA / ETD / km / temps
+            sim = simulateSequenceTiming(finalSequence, profileObj.key, depot, startMins);
+
             const totalPcs = finalSequence.reduce((acc, s) => acc + (s.pcs || 1), 0);
             const urgentStopsDone = finalSequence.filter(s => s.isUrgent12);
             const urgentOnTimeCount = urgentStopsDone.filter(s => s.etaMinutes <= 12 * 60).length;
@@ -1954,20 +1971,20 @@
                 stopSeconds: profileObj.seconds,
                 color: ROUTE_COLORS[(routeId - 1) % ROUTE_COLORS.length],
                 stops: finalSequence,
-                totalKm: Math.round(totalKm * 10) / 10,
-                returnKm: Math.round(returnKm * 10) / 10,
+                totalKm: Math.round(sim.totalKm * 10) / 10,
+                returnKm: Math.round(sim.returnKm * 10) / 10,
                 totalPcs,
                 urgentCount: urgentStopsDone.length,
                 urgentOnTimeCount,
                 lastUrgentEta,
                 proCount: finalSequence.filter(s => s.isPro).length,
                 partCount: finalSequence.filter(s => !s.isPro).length,
-                endTimeStr: minutesToTime(currentTime + returnTravelMins),
+                endTimeStr: minutesToTime(sim.endTimeMins),
                 citiesSummary
             };
         }
 
-        function optimizeSegmentTSP(points, startPoint) {
+                function optimizeSegmentTSP(points, startPoint) {
             if (points.length <= 1) return [...points];
             const unvisited = [...points];
             const route = [];

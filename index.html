@@ -557,7 +557,8 @@
             sortDir: 'asc',
             selectedMapRoute: 'ALL',
             isGeocoding: false,
-            geoCache: JSON.parse(localStorage.getItem('dispatchpro_geocache_v2') || '{}')
+            geoCache: JSON.parse(localStorage.getItem('dispatchpro_geocache_v2') || '{}'),
+            osrmCache: JSON.parse(localStorage.getItem('dispatchpro_osrmcache_v1') || '{}')
         };
 
         let map = null;
@@ -1398,7 +1399,130 @@
             return (baseSeconds + extraPcs * 12) / 60;
         }
 
-        function runOptimization() {
+        // =========================================================================
+        // 7B. ROUTAGE ROUTIER RÉEL VIA OSRM (GÉOMÉTRIE, DISTANCE & DURÉE)
+        // =========================================================================
+        function roundCoord(v) {
+            return Math.round(v * 10000) / 10000;
+        }
+
+        function getOsrmPairKey(lat1, lng1, lat2, lng2) {
+            return `${roundCoord(lat1)},${roundCoord(lng1)}>${roundCoord(lat2)},${roundCoord(lng2)}`;
+        }
+
+        async function fetchOsrmLeg(lat1, lng1, lat2, lng2) {
+            const key = getOsrmPairKey(lat1, lng1, lat2, lng2);
+            if (state.osrmCache[key]) return state.osrmCache[key];
+
+            // Fallback immédiat en cas d'erreur réseau
+            const fallbackKm = roadKm(lat1, lng1, lat2, lng2);
+            const fallbackMins = travelMinutes(lat1, lng1, lat2, lng2);
+            const fallback = {
+                distanceKm: fallbackKm,
+                durationMins: fallbackMins,
+                coords: [[lat1, lng1], [lat2, lng2]],
+                isOsrm: false
+            };
+
+            try {
+                const url = `https://router.project-osrm.org/route/v1/driving/${lng1},${lat1};${lng2},${lat2}?overview=full&geometries=geojson`;
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), 5000);
+                const resp = await fetch(url, { signal: controller.signal });
+                clearTimeout(timer);
+                if (!resp.ok) return fallback;
+                const data = await resp.json();
+                if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
+                    const r = data.routes[0];
+                    const coords = r.geometry.coordinates.map(c => [c[1], c[0]]);
+                    const result = {
+                        distanceKm: r.distance / 1000,
+                        durationMins: r.duration / 60,
+                        coords,
+                        isOsrm: true
+                    };
+                    // Limiter la taille du cache localStorage
+                    if (Object.keys(state.osrmCache).length < 1500) {
+                        state.osrmCache[key] = { distanceKm: result.distanceKm, durationMins: result.durationMins, coords: result.coords, isOsrm: true };
+                    }
+                    return result;
+                }
+            } catch (e) {
+                // Repli silencieux sur l'estimation routière
+            }
+            return fallback;
+        }
+
+        async function fetchOsrmRouteSequence(route, depot, startMins) {
+            if (!route || route.stops.length === 0) return route;
+            const points = [{ lat: depot.lat, lng: depot.lng }, ...route.stops.map(s => ({ lat: s.lat, lng: s.lng })), { lat: depot.lat, lng: depot.lng }];
+            const coordsStr = points.map(p => `${p.lng},${p.lat}`).join(';');
+            const url = `https://router.project-osrm.org/route/v1/driving/${coordsStr}?overview=full&geometries=geojson&steps=false`;
+
+            try {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), 12000);
+                const resp = await fetch(url, { signal: controller.signal });
+                clearTimeout(timer);
+                if (!resp.ok) return route;
+                const data = await resp.json();
+                if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
+                    const osrmRoute = data.routes[0];
+                    const legs = osrmRoute.legs || [];
+                    const fullCoords = osrmRoute.geometry.coordinates.map(c => [c[1], c[0]]);
+
+                    let currentTime = startMins;
+                    let totalKm = 0;
+
+                    for (let i = 0; i < route.stops.length; i++) {
+                        const s = route.stops[i];
+                        const leg = legs[i];
+                        const legKm = leg ? leg.distance / 1000 : roadKm(points[i].lat, points[i].lng, points[i+1].lat, points[i+1].lng);
+                        const legMins = leg ? leg.duration / 60 : travelMinutes(points[i].lat, points[i].lng, points[i+1].lat, points[i+1].lng);
+
+                        currentTime += legMins;
+                        // Respect des fenêtres pros : si on arrive pendant la coupure 12h00-14h00 sur un pro non-urgent, attendre 14h00
+                        if (!s.isUrgent12 && s.isPro && currentTime > 12 * 60 && currentTime < 14 * 60) {
+                            currentTime = 14 * 60;
+                        }
+
+                        s.legKm = Math.round(legKm * 10) / 10;
+                        s.legMins = Math.round(legMins * 10) / 10;
+                        s.etaMinutes = Math.round(currentTime);
+                        const serviceMins = getServiceDurationMinutes(s, route.profileKey);
+                        s.serviceSecs = Math.round(serviceMins * 60);
+                        s.etdMinutes = Math.round(currentTime + serviceMins);
+
+                        currentTime += serviceMins;
+                        totalKm += legKm;
+                    }
+
+                    // Dernier tronçon : retour vers le dépôt Flévy
+                    const returnLeg = legs[route.stops.length];
+                    const returnKm = returnLeg ? returnLeg.distance / 1000 : roadKm(points[route.stops.length].lat, points[route.stops.length].lng, depot.lat, depot.lng);
+                    const returnMins = returnLeg ? returnLeg.duration / 60 : travelMinutes(points[route.stops.length].lat, points[route.stops.length].lng, depot.lat, depot.lng);
+                    totalKm += returnKm;
+
+                    route.geometry = fullCoords;
+                    route.totalKm = Math.round(totalKm * 10) / 10;
+                    route.returnKm = Math.round(returnKm * 10) / 10;
+                    route.returnMins = Math.round(returnMins);
+                    route.endTimeStr = minutesToTime(currentTime + returnMins);
+                    route.isOsrmRouted = true;
+
+                    const urgentStopsDone = route.stops.filter(s => s.isUrgent12);
+                    route.urgentOnTimeCount = urgentStopsDone.filter(s => s.etaMinutes <= 12 * 60).length;
+                    route.lastUrgentEta = urgentStopsDone.length > 0 ? urgentStopsDone[urgentStopsDone.length - 1].etaMinutes : null;
+                    return route;
+                }
+            } catch (e) {
+                console.warn(`OSRM indisponible pour ${route.driverName}, repli sur l'estimation routière.`, e);
+            }
+            route.isOsrmRouted = false;
+            return route;
+        }
+
+        async function runOptimization() {
             const numRoutes = getRoutesCount();
             if (numRoutes <= 0) {
                 showToast("Veuillez saisir le nombre de tournées à dispatcher dans la barre supérieure.", "warning");
@@ -1477,7 +1601,8 @@
                         const loadPenalty = loadRatio > 1.0 ? Math.pow(loadRatio - 1.0, 2) * 20 : 0;
                         const urgentPenalty = (stop.isUrgent12 && clusterUrgents[k] >= urgentCapForK) ? 28 : 0;
 
-                        const cost = dist + loadPenalty + urgentPenalty;
+                        const compactPenalty = dist > 18 ? (dist - 18) * 1.45 : 0;
+                        const cost = dist + compactPenalty + loadPenalty + urgentPenalty;
                         if (cost < bestCost) {
                             bestCost = cost;
                             bestK = k;
@@ -1596,7 +1721,22 @@
 
             state.routes = optimizedRoutes;
             updateAllUI();
-            showToast(`Optimisation et équilibrage horaire calculés sur ${numRoutes} tournées (A/R Flévy).`, "success");
+            showToast(`Calcul des tracés et temps réels par la route (OSRM) pour ${numRoutes} tournées...`, "info");
+
+            // Calcul asynchrone des vrais tracés routiers, distances et temps de parcours (ETD/ETA)
+            await Promise.all(state.routes.map(r => fetchOsrmRouteSequence(r, depot, startMins)));
+
+            try {
+                localStorage.setItem('dispatchpro_osrmcache_v1', JSON.stringify(state.osrmCache));
+            } catch (e) {}
+
+            updateAllUI();
+            const osrmOk = state.routes.filter(r => r.isOsrmRouted).length;
+            if (osrmOk > 0) {
+                showToast(`Optimisation terminée : ${osrmOk}/${state.routes.length} tournées tracées par la route (OSRM).`, "success");
+            } else {
+                showToast(`Optimisation terminée (mode estimation routière).`, "success");
+            }
         }
 
         function sequenceSingleRoute(routeCfg, stops, depot, startMins) {
@@ -1640,11 +1780,14 @@
             for (const s of orderedUrgent) {
                 const tMins = travelMinutes(currentLat, currentLng, s.lat, s.lng);
                 currentTime += tMins;
+                const sMins = getServiceDurationMinutes(s, profileObj.key);
                 s.etaMinutes = Math.round(currentTime);
-                s.legKm = roadKm(currentLat, currentLng, s.lat, s.lng);
-                s.serviceSecs = Math.round(getServiceDurationMinutes(s, profileObj.key) * 60);
+                s.etdMinutes = Math.round(currentTime + sMins);
+                s.legKm = Math.round(roadKm(currentLat, currentLng, s.lat, s.lng) * 10) / 10;
+                s.legMins = Math.round(tMins * 10) / 10;
+                s.serviceSecs = Math.round(sMins * 60);
                 finalSequence.push(s);
-                currentTime += getServiceDurationMinutes(s, profileObj.key);
+                currentTime += sMins;
                 currentLat = s.lat;
                 currentLng = s.lng;
             }
@@ -1696,12 +1839,16 @@
                     currentTime = 14 * 60;
                 }
 
+                const tMinsLeg = travelMinutes(currentLat, currentLng, bestStop.lat, bestStop.lng);
+                const sMins = getServiceDurationMinutes(bestStop, profileObj.key);
                 bestStop.etaMinutes = Math.round(currentTime);
-                bestStop.legKm = roadKm(currentLat, currentLng, bestStop.lat, bestStop.lng);
-                bestStop.serviceSecs = Math.round(getServiceDurationMinutes(bestStop, profileObj.key) * 60);
+                bestStop.etdMinutes = Math.round(currentTime + sMins);
+                bestStop.legKm = Math.round(roadKm(currentLat, currentLng, bestStop.lat, bestStop.lng) * 10) / 10;
+                bestStop.legMins = Math.round(tMinsLeg * 10) / 10;
+                bestStop.serviceSecs = Math.round(sMins * 60);
 
                 finalSequence.push(bestStop);
-                currentTime += getServiceDurationMinutes(bestStop, profileObj.key);
+                currentTime += sMins;
                 currentLat = bestStop.lat;
                 currentLng = bestStop.lng;
             }
@@ -2179,15 +2326,16 @@
             routesToDisplay.forEach(route => {
                 if (route.stops.length === 0) return;
 
-                // Tracé A/R obligatoire depuis et vers 1, rue André Maginot, 57365 Flévy
-                const latlngs = [[state.depot.lat, state.depot.lng]];
-                route.stops.forEach(s => latlngs.push([s.lat, s.lng]));
-                latlngs.push([state.depot.lat, state.depot.lng]);
+                // Tracé routier réel (OSRM) A/R depuis et vers 1, rue André Maginot, 57365 Flévy
+                const fallbackLatLngs = [[state.depot.lat, state.depot.lng], ...route.stops.map(s => [s.lat, s.lng]), [state.depot.lat, state.depot.lng]];
+                const latlngs = (route.geometry && route.geometry.length > 2) ? route.geometry : fallbackLatLngs;
 
                 L.polyline(latlngs, {
                     color: route.color,
-                    weight: sel === 'ALL' ? 2.5 : 4,
-                    opacity: sel === 'ALL' ? 0.65 : 0.9
+                    weight: sel === 'ALL' ? 3 : 4.5,
+                    opacity: sel === 'ALL' ? 0.72 : 0.92,
+                    lineJoin: 'round',
+                    lineCap: 'round'
                 }).addTo(mapLayersGroup);
 
                 route.stops.forEach((s, idx) => {
@@ -2205,15 +2353,18 @@
                     });
 
                     const etaStr = s.etaMinutes ? minutesToTime(s.etaMinutes) : '--:--';
+                    const etdStr = s.etdMinutes ? minutesToTime(s.etdMinutes) : '--:--';
+                    const legKmStr = (typeof s.legKm === 'number') ? `${s.legKm.toFixed(1)} km` : '-';
+                    const legMinStr = (typeof s.legMins === 'number') ? `${Math.round(s.legMins)} min` : '-';
                     const popupHtml = `
-                        <div class="text-xs space-y-1 min-w-[210px]">
+                        <div class="text-xs space-y-1 min-w-[230px]">
                             <div class="flex items-center justify-between gap-2">
                                 <span class="font-bold text-white px-2 py-0.5 rounded text-[10px]" style="background:${route.color}">${escapeHtml(route.driverName)} • #${idx + 1}</span>
-                                <span class="font-bold text-slate-800">ETA ${etaStr}</span>
+                                <span class="font-bold text-slate-800">ETA ${etaStr} / ETD ${etdStr}</span>
                             </div>
                             <p class="font-bold text-slate-900 text-sm pt-1">${escapeHtml(s.customerName)}</p>
                             <p class="text-slate-600">${escapeHtml(s.address)}<br><strong>${escapeHtml(s.postal)} ${escapeHtml(s.city)}</strong></p>
-                            <p class="text-[11px] text-slate-500">Cadence chauffeur : <strong>${route.profileLabel} (${s.serviceSecs || route.stopSeconds}s)</strong></p>
+                            <p class="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded px-2 py-1">Trajet : <strong>${legKmStr}</strong> (${legMinStr}) • Service : <strong>${s.serviceSecs || route.stopSeconds}s</strong></p>
                             <div class="pt-1.5">
                                 <button onclick="openEditModal('${s.id}')" class="w-full bg-blue-600 text-white py-1 px-2 rounded font-semibold cursor-pointer">Modifier / Réaffecter</button>
                             </div>
@@ -2276,6 +2427,9 @@
 
                 timeline.innerHTML = route.stops.map((s, idx) => {
                     const etaStr = s.etaMinutes ? minutesToTime(s.etaMinutes) : '--:--';
+                    const etdStr = s.etdMinutes ? minutesToTime(s.etdMinutes) : '--:--';
+                    const legKmStr = (typeof s.legKm === 'number') ? `${s.legKm.toFixed(1)} km` : '-';
+                    const legMinStr = (typeof s.legMins === 'number') ? `${Math.round(s.legMins)} min` : '-';
                     const isLate12 = s.isUrgent12 && s.etaMinutes > 12 * 60;
                     return `
                         <div class="p-2 rounded-lg border ${isLate12 ? 'border-rose-300 bg-rose-50/50' : 'border-slate-100 hover:bg-slate-50'} text-xs flex items-start justify-between gap-2">
@@ -2283,7 +2437,10 @@
                                 <span class="w-5 h-5 rounded-full text-white text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5" style="background:${route.color}">${idx + 1}</span>
                                 <div class="min-w-0">
                                     <div class="flex items-center gap-1.5 flex-wrap">
-                                        <span class="font-bold text-slate-900">${etaStr}</span>
+                                        <span class="font-bold text-slate-900">ETA ${etaStr}</span>
+                                        <span class="text-slate-400">→</span>
+                                        <span class="font-semibold text-slate-700">ETD ${etdStr}</span>
+                                        <span class="text-[10px] font-semibold bg-slate-100 text-slate-700 px-1.5 py-0.2 rounded">${legKmStr} • ${legMinStr}</span>
                                         <span class="text-[10px] text-slate-400">(${s.serviceSecs}s)</span>
                                         ${s.isUrgent12 ? `<span class="text-[10px] font-bold px-1 py-0.2 rounded ${isLate12 ? 'bg-rose-600 text-white' : 'bg-rose-100 text-rose-800'}">&lt;12h00</span>` : ''}
                                         <span class="text-[10px] font-semibold px-1 py-0.2 rounded ${s.isPro ? 'bg-sky-100 text-sky-800' : 'bg-emerald-100 text-emerald-800'}">${s.isPro ? 'PRO' : 'PART'}</span>
@@ -2430,12 +2587,16 @@
 
                 const tableBody = route.stops.map((s, idx) => {
                     const eta = s.etaMinutes ? minutesToTime(s.etaMinutes) : '--:--';
+                    const etd = s.etdMinutes ? minutesToTime(s.etdMinutes) : '--:--';
+                    const kmStr = (typeof s.legKm === 'number') ? `${s.legKm.toFixed(1)} km` : '-';
+                    const minStr = (typeof s.legMins === 'number') ? `${Math.round(s.legMins)} min` : '-';
                     const prio = s.isUrgent12 ? `IMPÉRATIF <12h\n(${s.commitTime})` : `Limite ${s.commitTime}`;
                     const typeLabel = s.isPro ? 'PRO\n(8-12/14-18)' : 'Particulier';
                     const addrSuffix = s.geoStatus === 'STREET_MID' ? ' [Milieu rue]' : '';
                     return [
                         idx + 1,
-                        eta,
+                        `${eta}\n${etd}`,
+                        `${kmStr}\n${minStr}`,
                         prio,
                         typeLabel,
                         s.customerName,
@@ -2448,20 +2609,21 @@
                 doc.autoTable({
                     startY: 50,
                     margin: { left: 10, right: 10 },
-                    head: [['#', 'ETA', 'Priorité', 'Type', 'Destinataire', 'Adresse & Commune', 'Colis', 'Émargement / Obs.']],
+                    head: [['#', 'ETA / ETD', 'Km / Tps', 'Priorité', 'Type', 'Destinataire', 'Adresse & Commune', 'Colis', 'Émargement']],
                     body: tableBody,
                     theme: 'grid',
-                    styles: { fontSize: 7.5, cellPadding: 2, valign: 'middle', textColor: [15, 23, 42] },
-                    headStyles: { fillColor: [37, 99, 235], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+                    styles: { fontSize: 7.2, cellPadding: 1.8, valign: 'middle', textColor: [15, 23, 42] },
+                    headStyles: { fillColor: [37, 99, 235], textColor: 255, fontStyle: 'bold', fontSize: 7.2 },
                     columnStyles: {
-                        0: { cellWidth: 7, halign: 'center', fontStyle: 'bold' },
-                        1: { cellWidth: 11, halign: 'center', fontStyle: 'bold' },
-                        2: { cellWidth: 23, halign: 'center' },
-                        3: { cellWidth: 19, halign: 'center' },
-                        4: { cellWidth: 38, fontStyle: 'bold' },
-                        5: { cellWidth: 53 },
-                        6: { cellWidth: 10, halign: 'center', fontStyle: 'bold' },
-                        7: { cellWidth: 29 }
+                        0: { cellWidth: 6.5, halign: 'center', fontStyle: 'bold' },
+                        1: { cellWidth: 14, halign: 'center', fontStyle: 'bold' },
+                        2: { cellWidth: 14, halign: 'center' },
+                        3: { cellWidth: 21, halign: 'center' },
+                        4: { cellWidth: 17, halign: 'center' },
+                        5: { cellWidth: 35, fontStyle: 'bold' },
+                        6: { cellWidth: 48.5 },
+                        7: { cellWidth: 9, halign: 'center', fontStyle: 'bold' },
+                        8: { cellWidth: 25 }
                     },
                     didParseCell: function(data) {
                         if (data.section === 'body') {
@@ -2494,7 +2656,9 @@
                         'Tournée': r.driverName,
                         'Profil Chauffeur': `${r.profileLabel} (${r.stopSeconds}s)`,
                         'Ordre': idx + 1,
-                        'Heure Estimée': s.etaMinutes ? minutesToTime(s.etaMinutes) : '',
+                        'ETA (Arrivée)': s.etaMinutes ? minutesToTime(s.etaMinutes) : '',
+                        'ETD (Départ)': s.etdMinutes ? minutesToTime(s.etdMinutes) : '',
+                        'Temps trajet (min)': typeof s.legMins === 'number' ? Math.round(s.legMins * 10) / 10 : '',
                         'Impératif <12h': s.isUrgent12 ? 'OUI (<12h00)' : 'Non',
                         'Typologie': s.isPro ? 'Professionnel' : 'Particulier',
                         'Destinataire': s.customerName,

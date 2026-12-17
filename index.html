@@ -669,6 +669,73 @@
             state.routeConfigs = nextConfigs;
         }
 
+        async function reassignStopLocally(stopId, newRouteId) {
+            const targetId = parseInt(newRouteId);
+            if (!targetId || isNaN(targetId)) return;
+
+            const stop = state.stops.find(s => s.id === stopId);
+            if (!stop) return;
+
+            const oldRouteId = stop.routeId;
+            if (oldRouteId === targetId) {
+                stop.manualRouteId = targetId;
+                showToast(`Arrêt déjà dans la Tournée ${targetId} (verrouillé sur cette tournée).`, "info");
+                return;
+            }
+
+            const numRoutes = getRoutesCount();
+            if (targetId < 1 || targetId > numRoutes) {
+                showToast(`Tournée ${targetId} invalide.`, "warning");
+                return;
+            }
+
+            const startMins = timeToMinutes(document.getElementById('cfgStartTime').value || '08:30');
+            const depot = state.depot;
+
+            // Verrouillage manuel de l'arrêt sur la tournée cible (préservé même si on relance un calcul global)
+            stop.manualRouteId = targetId;
+            stop.routeId = targetId;
+
+            const affectedIds = [];
+            if (oldRouteId && oldRouteId >= 1 && oldRouteId <= state.routes.length) {
+                affectedIds.push(oldRouteId);
+            }
+            if (!affectedIds.includes(targetId) && targetId >= 1 && targetId <= state.routes.length) {
+                affectedIds.push(targetId);
+            }
+
+            // Si aucune tournée n'est encore calculée, simple mise à jour de l'UI
+            if (state.routes.length === 0 || affectedIds.length === 0) {
+                updateAllUI();
+                showToast(`Arrêt affecté et verrouillé sur la Tournée ${targetId}.`, "success");
+                return;
+            }
+
+            // Recalcul STRICTEMENT LOCAL : uniquement la tournée délestée et la tournée chargée
+            const updatedRoutes = [];
+            for (const rId of affectedIds) {
+                const rIdx = rId - 1;
+                const cfg = state.routeConfigs[rIdx];
+                const routeStops = state.stops.filter(s => s.routeId === rId && s.lat !== null && s.lng !== null);
+                const resequenced = sequenceSingleRoute(cfg, routeStops, depot, startMins);
+                state.routes[rIdx] = resequenced;
+                updatedRoutes.push(resequenced);
+            }
+
+            updateAllUI();
+            const labelNames = updatedRoutes.map(r => r.driverName).join(' et ');
+            showToast(`Réaffectation locale en cours : recalcul de ${labelNames}...`, "info");
+
+            await Promise.all(updatedRoutes.map(r => fetchOsrmRouteSequence(r, depot, startMins)));
+
+            try {
+                localStorage.setItem('dispatchpro_osrmcache_v1', JSON.stringify(state.osrmCache));
+            } catch (e) {}
+
+            updateAllUI();
+            showToast(`Arrêt déplacé vers T${targetId} sans recalcul global (${labelNames} mises à jour).`, "success");
+        }
+
         function updateDriverConfig(routeId, field, value) {
             const cfg = state.routeConfigs.find(c => c.routeId === routeId);
             if (!cfg) return;
@@ -717,6 +784,10 @@
                             <option value="STANDARD" ${cfg.profile === 'STANDARD' ? 'selected' : ''}>Standard — 90s / arrêt</option>
                             <option value="NOVICE" ${cfg.profile === 'NOVICE' ? 'selected' : ''}>Novice — 120s / arrêt</option>
                         </select>
+                        <label class="flex items-center gap-1.5 text-[10px] font-medium text-slate-600 cursor-pointer pt-0.5">
+                            <input type="checkbox" ${cfg.isDedicated ? 'checked' : ''} onchange="updateDriverConfig(${cfg.routeId}, 'isDedicated', this.checked)" class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500">
+                            <span>Dédiée / Volumineux (verrouillée)</span>
+                        </label>
                     </div>
                 `;
             }).join('');
@@ -1601,7 +1672,7 @@
                         const loadPenalty = loadRatio > 1.0 ? Math.pow(loadRatio - 1.0, 2) * 20 : 0;
                         const urgentPenalty = (stop.isUrgent12 && clusterUrgents[k] >= urgentCapForK) ? 28 : 0;
 
-                        const compactPenalty = dist > 18 ? (dist - 18) * 1.45 : 0;
+                        const compactPenalty = dist > 12 ? (dist - 12) * 2.1 : 0;
                         const cost = dist + compactPenalty + loadPenalty + urgentPenalty;
                         if (cost < bestCost) {
                             bestCost = cost;
@@ -1676,11 +1747,11 @@
                 if (!changed) break;
             }
 
-            // Passe d'équilibrage des heures de retour à Flévy tout en respectant <12h et les créneaux Pros
-            for (let bPass = 0; bPass < 24; bPass++) {
+            // Passe d'équilibrage des heures de retour à Flévy tout en respectant <12h, les tournées dédiées et la proximité
+            for (let bPass = 0; bPass < 60; bPass++) {
                 const activeIndices = optimizedRoutes
-                    .map((r, i) => ({ r, i }))
-                    .filter(x => x.r.stops.length > 1);
+                    .map((r, i) => ({ r, i, cfg: state.routeConfigs[i] }))
+                    .filter(x => x.r.stops.length > 1 && !(x.cfg && x.cfg.isDedicated));
                 if (activeIndices.length < 2) break;
 
                 const withEndMins = activeIndices.map(x => ({
@@ -1693,23 +1764,27 @@
                 const heaviest = withEndMins[0];
                 const lightest = withEndMins[withEndMins.length - 1];
 
-                // Équilibrer uniquement si l'écart de retour dépasse 35 minutes
-                if (heaviest.endMins - lightest.endMins <= 35) break;
-
-                // Chercher un arrêt non-impératif (ou transférable) sur la tournée la plus tardive, proche de la tournée la plus courte
-                const candidateStop = [...heaviest.route.stops]
-                    .reverse()
-                    .find(s => !s.isUrgent12 && !s.manualRouteId);
-
-                if (!candidateStop) break;
+                // Équilibrer jusqu'à ce que l'écart de retour soit <= 20 minutes
+                if (heaviest.endMins - lightest.endMins <= 20) break;
 
                 const targetRoute = optimizedRoutes[lightest.idx];
-                const refLat = targetRoute.stops.length > 0 ? targetRoute.stops[targetRoute.stops.length - 1].lat : depot.lat;
-                const refLng = targetRoute.stops.length > 0 ? targetRoute.stops[targetRoute.stops.length - 1].lng : depot.lng;
+                const refLat = targetRoute.stops.length > 0
+                    ? targetRoute.stops.reduce((acc, s) => acc + s.lat, 0) / targetRoute.stops.length
+                    : depot.lat;
+                const refLng = targetRoute.stops.length > 0
+                    ? targetRoute.stops.reduce((acc, s) => acc + s.lng, 0) / targetRoute.stops.length
+                    : depot.lng;
+
+                // Choisir l'arrêt non-impératif et non-verrouillé le PLUS PROCHE du barycentre de la tournée la plus courte
+                const candidates = heaviest.route.stops.filter(s => !s.isUrgent12 && !s.manualRouteId);
+                if (candidates.length === 0) break;
+
+                candidates.sort((a, b) => haversineKm(a.lat, a.lng, refLat, refLng) - haversineKm(b.lat, b.lng, refLat, refLng));
+                const candidateStop = candidates[0];
                 const distToTarget = haversineKm(candidateStop.lat, candidateStop.lng, refLat, refLng);
 
-                // Éviter de faire un détour aberrant (> 35 km)
-                if (distToTarget > 35) break;
+                // Éviter un détour aberrant (> 28 km)
+                if (distToTarget > 28) break;
 
                 buckets[heaviest.idx] = buckets[heaviest.idx].filter(s => s.id !== candidateStop.id);
                 candidateStop.routeId = lightest.idx + 1;
@@ -2365,8 +2440,14 @@
                             <p class="font-bold text-slate-900 text-sm pt-1">${escapeHtml(s.customerName)}</p>
                             <p class="text-slate-600">${escapeHtml(s.address)}<br><strong>${escapeHtml(s.postal)} ${escapeHtml(s.city)}</strong></p>
                             <p class="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded px-2 py-1">Trajet : <strong>${legKmStr}</strong> (${legMinStr}) • Service : <strong>${s.serviceSecs || route.stopSeconds}s</strong></p>
-                            <div class="pt-1.5">
-                                <button onclick="openEditModal('${s.id}')" class="w-full bg-blue-600 text-white py-1 px-2 rounded font-semibold cursor-pointer">Modifier / Réaffecter</button>
+                            <div class="pt-1.5 space-y-1.5">
+                                <div class="flex items-center gap-1">
+                                    <select id="popupMove_${s.id}" class="flex-1 text-[11px] border border-slate-300 rounded px-1.5 py-1 bg-white">
+                                        ${state.routeConfigs.map(cfg => `<option value="${cfg.routeId}" ${cfg.routeId === route.routeId ? 'selected' : ''}>T${cfg.routeId} - ${escapeHtml(cfg.driverName)}${cfg.isDedicated ? ' (Dédiée)' : ''}</option>`).join('')}
+                                    </select>
+                                    <button onclick="reassignStopLocally('${s.id}', document.getElementById('popupMove_${s.id}').value)" class="bg-emerald-600 hover:bg-emerald-500 text-white py-1 px-2 rounded font-semibold cursor-pointer shrink-0">Déplacer</button>
+                                </div>
+                                <button onclick="openEditModal('${s.id}')" class="w-full bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 py-1 px-2 rounded font-semibold cursor-pointer">Éditer l'adresse</button>
                             </div>
                         </div>
                     `;
@@ -2449,7 +2530,12 @@
                                     <p class="text-[11px] text-slate-500 truncate">${escapeHtml(s.address)}, ${escapeHtml(s.postal)} ${escapeHtml(s.city)}</p>
                                 </div>
                             </div>
-                            <button onclick="openEditModal('${s.id}')" class="text-slate-400 hover:text-blue-600 p-1 shrink-0 cursor-pointer"><i data-lucide="edit-2" class="w-3.5 h-3.5"></i></button>
+                            <div class="flex items-center gap-1 shrink-0">
+                                <select onchange="reassignStopLocally('${s.id}', this.value)" title="Déplacer vers une autre tournée (recalcul local)" class="text-[10px] font-bold border border-slate-200 rounded px-1 py-0.5 bg-white text-slate-700 cursor-pointer">
+                                    ${state.routeConfigs.map(cfg => `<option value="${cfg.routeId}" ${cfg.routeId === route.routeId ? 'selected' : ''}>T${cfg.routeId}</option>`).join('')}
+                                </select>
+                                <button onclick="openEditModal('${s.id}')" class="text-slate-400 hover:text-blue-600 p-1 shrink-0 cursor-pointer"><i data-lucide="edit-2" class="w-3.5 h-3.5"></i></button>
+                            </div>
                         </div>
                     `;
                 }).join('');
